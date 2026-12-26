@@ -1,23 +1,31 @@
-# NotizenWinUI – C# Performance-Prototyp (WinUI 3 + Win2D)
+# NotizenWinUI – Native C# 1:1-Portierung (WinUI 3 + Win2D)
 
-Nativer Windows-Prototyp (`.NET 8`, **WinUI 3**, **Win2D / Direct2D**, **Windows.Data.Pdf**) zum direkten Performance- und Akku-Vergleich gegen die Electron-Version (`v1.6.4`) auf dem **Surface Pro 11 (ARM64, 120 Hz, Surface Pen)**.
+Vollständige native Windows-1:1-Portierung von **Notizen v1.6.4** auf `.NET 8`, **WinUI 3**, **Win2D / Direct2D** und **Windows.Data.Pdf** – entwickelt für maximale 120-Hz-Stift-Flüssigkeit und minimalen Akkuverbrauch auf dem **Surface Pro 11 (ARM64, 200 % DPI, Surface Pen)**.
 
 ## Starten auf dem Surface Pro 11 (ohne Installation)
-1. Im GitHub Pre-Release die Datei **`NotizenWinUI-win-arm64.zip`** herunterladen.
-2. Entpacken und **`NotizenWinUI.exe`** starten (alles enthalten: `.NET 8`, `Windows App SDK` und `Win2D` sind self-contained gebündelt).
+1. Im GitHub Pre-Release **`NotizenWinUI-win-arm64.zip`** (oder **`NotizenWinUI-win-x64.zip`** für x64-PCs) herunterladen und entpacken.
+2. **`NotizenWinUI.exe`** starten (`.NET 8`, `Windows App SDK` und `Win2D` sind vollständig self-contained enthalten).
+3. **Notizen aus der Electron-App übernehmen:** In der Electron-App auf der Startseite **Sichern** (`.notizen`-Datei) → in `NotizenWinUI` auf **Wiederherstellen** tippen. Alle Bücher, Seiten, Striche, Formen, Graphen, Tapes, Texte, Notiz-Karten, Bilder und eigene Formen werden 1:1 importiert. Die lokalen Daten liegen getrennt unter `%LOCALAPPDATA%\NotizenWinUI\` (berühren `%APPDATA%\Notizen` nicht).
 
-## Was du auf dem Surface gut vergleichen kannst
-- **Leerlauf / Akku:** Im HUD unten rechts zeigt `Ruhe (0 Hz · 0 % GPU)` an, dass bei Stillstand kein Render-Loop läuft. Im Task-Manager (GPU / Energieverbrauch / RAM) direkt gegen die Electron-App vergleichen.
-- **Stift-Latenz (120 Hz + 240 Hz Pointer):** Schnelles Schreiben mit dem Surface Pen nutzt `GetIntermediatePoints` + transparente DirectX-`CanvasSwapChain` (`Present(0)`) ohne XAML-Layout-Umweg. Das Stift-Ende radiert automatisch, die Handballenerkennung (Palm Rejection) sperrt Touch beim Schreiben.
-- **Große PDFs:** Über **PDF** (oder `Strg+O`) eine große Vorlesungs-PDF (z. B. 50+ Folien) laden. `Windows.Data.Pdf` rendert Seiten asynchron und bedarfsgesteuert (Vorschau + High-Res-LRU-Cache bis 2400 px), ohne die Oberfläche einzufrieren.
-- **Viele Striche (Stress-Test):** Im Menü `⋯` direkt **+500 Striche** oder **+2000 Striche** erzeugen und per 2-Finger-Zoom / Panning testen.
-- **Kachel-Cache vs. Direkt-Direct2D:** Unter **Stift → Direct2D Render-Modus** kannst du live zwischen dem 512-px-GPU-Kachel-Cache und reinem Direct2D-Vektor-Rendering umschalten.
+## Behobene Fehler & Architektur-Highlights (v1.0)
+- **Fix für schwarzen Hintergrund & verschwindende Striche (Surface Pro 11):** Umstellung auf ein einziges opakes DirectX-`CanvasSwapChainPanel` (`CanvasAlphaMode.Ignore`) mit Viewport-`_sceneCache` statt gestapelter transparenter SwapChain über `CanvasControl`. Garantiert exakte Papier-/Tischfarben, atomaren Strich-Commit ohne Flackern und **0 % GPU/CPU im Leerlauf**.
+- **Volle 1:1-Parität zu v1.6.4:**
+  - **Startseite & Bücherregal:** 9 Einbandfarben, 3D-Buch-Animation (respektiert „Animationen reduzieren“), Seiten-Vorschauen, Bücher/Seiten verwalten, `.notizen` v3 Sichern & Wiederherstellen (abwärtskompatibel zu v1/v2/v3).
+  - **Seitenformate & Cornell:** Unendlich, DIN A4 & DIN A3 (hoch/quer, zwei Felder bei A3 quer), **Cornell-Vorlage** inkl. Direct2D-`GaussianBlurEffect` zum Verdecken/Aufdecken (PDF-Export immer scharf).
+  - **Stift, Textmarker & Washi-Tape:** Druckempfindliche Tinte (120–240 Hz `GetIntermediatePoints`), 1€-Glättung (5 Presets + `ℓℓℓℓ`-Vorschau), Deckkraft, eigener HSV-Farbwähler, Schwebepunkt, Radierer-Ende & Stifttaste-Lasso; flacher Multi-Layer-Textmarker ohne Abdunkeln (Multiply-Blending unter der Schrift) + Halten für gerade Linien; Washi-Tape mit allen **7 Mustern** (inkl. Kätzchen, Hündchen, Teufelchen), Tape-Blase und `on`-Anheftung.
+  - **Formen, Graphen, Eigene Formen & Rich Text:** Alle 8 Grundformen mit Excalidraw-Stilen (gestrichelt/gepunktet, abgerundet, von Hand/skizzenhaft, Schraffur/Kreuz/Füllung), Pfeile biegen, Einzel-Breite/Höhe-Griffe, `#shapePop`, 2D/2D+/3D-Koordinatensysteme mit Vektor-Normschrift & „Graph ändern“, eigene Formen-Bibliothek, Rich Text (6 Schriften) und Raster-Snap (`G`).
+  - **Notiz-Karten, Bilder & PDF:** Notiz-Karten (`i`-Markierung) mit Mehrfachbildern, Glance-Vollbild und zoombarer Schreibfläche (bis 800 %); Bild-Einfügen (Zwischenablage, Datei, Drag & Drop, Gedrückthalten); mehrseitiger PDF-Import über `Windows.Data.Pdf` (bei DIN A3 quer links, rechts frei für Notizen); PNG- & mehrseitiger PDF-1.4-Export (immer hell); Darkmode, Vollbild (`F11`) und umschaltbares Performance-HUD.
 
-## Lokal bauen
+## Lokal bauen & testen
 ```powershell
+# Automatisierte Win2D-Pixel-, Engine- & Backup-v3-Tests (23 Tests)
+dotnet build csharp/NotizenWinUI.Tests/NotizenWinUI.Tests.csproj -c Release -r win-x64 -p:Platform=x64
+.\csharp\NotizenWinUI.Tests\bin\x64\Release\net8.0-windows10.0.19041.0\win-x64\NotizenWinUI.Tests.exe
+
 # ARM64 (Surface Pro 11)
 dotnet publish csharp/NotizenWinUI/NotizenWinUI.csproj -c Release -r win-arm64 -p:Platform=ARM64 --self-contained true
 
 # x64 (Standard-Windows-PC)
 dotnet publish csharp/NotizenWinUI/NotizenWinUI.csproj -c Release -r win-x64 -p:Platform=x64 --self-contained true
 ```
+Siehe [PARITY_CHECKLIST.md](PARITY_CHECKLIST.md) für den vollständigen 1:1-Prüfbericht.

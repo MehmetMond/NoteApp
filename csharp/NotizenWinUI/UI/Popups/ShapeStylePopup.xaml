@@ -1,0 +1,218 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="NotizenWinUI.UI.Popups.ShapeStylePopup"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <Border x:Name="RootBorder"
+            CornerRadius="14"
+            BorderThickness="1"
+            Padding="13,7,7,7">
+        <StackPanel Spacing="5">
+            <!-- Farbe -->
+            <Grid x:Name="RowColor" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="LblColor" Grid.Column="0" Text="Farbe" FontSize="12.5" VerticalAlignment="Center"/>
+                <Border x:Name="ColorsPill" Grid.Column="1" CornerRadius="11" Padding="7,5" HorizontalAlignment="Right">
+                    <StackPanel x:Name="ColorsPanel" Orientation="Horizontal" Spacing="5"/>
+                </Border>
+            </Grid>
+
+            <!-- Dicke -->
+            <Grid x:Name="RowWidth" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="LblWidth" Grid.Column="0" Text="Dicke" FontSize="12.5" VerticalAlignment="Center"/>
+                <Border x:Name="WidthsPill" Grid.Column="1" CornerRadius="11" Padding="2" HorizontalAlignment="Right">
+                    <StackPanel x:Name="WidthsPanel" Orientation="Horizontal" Spacing="2"/>
+                </Border>
+            </Grid>
+
+            <!-- Kontur (Solid / Dash / Dot) -->
+            <Grid x:Name="RowDash" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="LblDash" Grid.Column="0" Text="Kontur" FontSize="12.5" VerticalAlignment="Center"/>
+                <Border x:Name="DashPill" Grid.Column="1" CornerRadius="11" Padding="2" HorizontalAlignment="Right">
+                    <StackPanel Orientation="Horizontal" Spacing="2">
+                        <Button x:Name="BtnDashSolid" Width="32" Height="32" Padding="0" CornerRadius="9" BorderThickness="0"
+                                ToolTipService.ToolTip="Durchgezogen" Click="BtnDash_Click" Tag="solid">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path x:Name="IconDashSolid" Data="M3.5,12 H20.5" StrokeThickness="1.8"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+                        <Button x:Name="BtnDashDash" Width="32" Height="32" Padding="0" CornerRadius="9" BorderThickness="0"
+                                ToolTipService.ToolTip="Gestrichelt" Click="BtnDash_Click" Tag="dash">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path x:Name="IconDashDash" Data="M3,12 H7.5 M9.75,12 H14.25 M16.5,12 H21" StrokeThickness="1.8"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+                        <Button x:Name="BtnDashDot" Width="32" Height="32" Padding="0" CornerRadius="9" BorderThickness="0"
+                                ToolTipService.ToolTip="Gepunktet" Click="BtnDash_Click" Tag="dot">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Ellipse x:Name="IconDot1" Width="2.8" Height="2.8" Canvas.Left="2.6" Canvas.Top="10.6"/>
+                                    <Ellipse x:Name="IconDot2" Width="2.8" Height="2.8" Canvas.Left="8.0" Canvas.Top="10.6"/>
+                                    <Ellipse x:Name="IconDot3" Width="2.8" Height="2.8" Canvas.Left="13.3" Canvas.Top="10.6"/>
+                                    <Ellipse x:Name="IconDot4" Width="2.8" Height="2.8" Canvas.Left="18.6" Canvas.Top="10.6"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Kanten (Eckig / Rund; hidden if no selected shape supports rounded corners) -->
+            <Grid x:Name="RowRounded" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="LblRounded" Grid.Column="0" Text="Kanten" FontSize="12.5" VerticalAlignment="Center"/>
+                <Border x:Name="RoundedPill" Grid.Column="1" CornerRadius="11" Padding="2" HorizontalAlignment="Right">
+                    <StackPanel Orientation="Horizontal" Spacing="2">
+                        <Button x:Name="BtnCornerSharp" Width="32" Height="32" Padding="0" CornerRadius="9" BorderThickness="0"
+                                ToolTipService.ToolTip="Eckig" Click="BtnRounded_Click" Tag="0">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path x:Name="IconCornerSharpBg" Data="M6,20 V11.5 M11.5,6 H20" Opacity="0.35" StrokeThickness="1.8"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                    <Path x:Name="IconCornerSharpFg" Data="M6,11.5 V6 H11.5" StrokeThickness="1.8"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+                        <Button x:Name="BtnCornerRound" Width="32" Height="32" Padding="0" CornerRadius="9" BorderThickness="0"
+                                ToolTipService.ToolTip="Rund" Click="BtnRounded_Click" Tag="1">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path x:Name="IconCornerRoundBg" Data="M6,20 V13.5 M13.5,6 H20" Opacity="0.35" StrokeThickness="1.8"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                    <Path x:Name="IconCornerRoundFg" Data="M6,13.5 V12 A6,6 0 0 1 12,6 H13.5" StrokeThickness="1.8"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Sauberkeit (Exakt / Leicht von Hand / Skizzenhaft) -->
+            <Grid x:Name="RowSloppiness" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="LblSloppiness" Grid.Column="0" Text="Sauberkeit" FontSize="12.5" VerticalAlignment="Center"/>
+                <Border x:Name="SlopPill" Grid.Column="1" CornerRadius="11" Padding="2" HorizontalAlignment="Right">
+                    <StackPanel Orientation="Horizontal" Spacing="2">
+                        <Button x:Name="BtnSlopExact" Width="32" Height="32" Padding="0" CornerRadius="9" BorderThickness="0"
+                                ToolTipService.ToolTip="Exakt" Click="BtnSloppiness_Click" Tag="0">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path x:Name="IconSlopExact" Data="M5.5,5.5 H18.5 V18.5 H5.5 Z" StrokeThickness="1.8"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+                        <Button x:Name="BtnSlopHand" Width="32" Height="32" Padding="0" CornerRadius="9" BorderThickness="0"
+                                ToolTipService.ToolTip="Leicht von Hand" Click="BtnSloppiness_Click" Tag="1">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path x:Name="IconSlopHand"
+                                          Data="M4.8,5.7 C9.2,5.2 13.8,5.5 19,5.4 M18.6,4.9 C19,9.5 18.8,13.9 18.7,18.9 M19.3,18.4 C14.7,18.9 10.2,18.7 5.3,18.3 M5.6,19.3 C5.2,14.8 5.3,10.3 5.5,5.2"
+                                          StrokeThickness="1.8"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+                        <Button x:Name="BtnSlopSketchy" Width="32" Height="32" Padding="0" CornerRadius="9" BorderThickness="0"
+                                ToolTipService.ToolTip="Skizzenhaft" Click="BtnSloppiness_Click" Tag="2">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path x:Name="IconSlopSketchy1"
+                                          Data="M4.6,5.9 C9,5.3 13.8,5.7 19.2,5.4 M18.8,4.6 C19.3,9.3 19.1,14 18.8,19.2 M19.4,18.6 C14.8,19.2 10,18.9 4.8,18.6 M5.5,19.4 C5,14.8 5.2,10.1 5.7,4.8"
+                                          StrokeThickness="1.35"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                    <Path x:Name="IconSlopSketchy2"
+                                          Data="M5.3,4.4 C9.5,5.3 14.1,5 18.9,5.3 M20,5.6 C19.4,10 19.6,14.6 20.2,19.2 M18.6,19.9 C14.2,19.1 9.9,19.4 5.2,19.2 M4.1,18.7 C4.5,14.4 4.2,9.9 3.8,5.3"
+                                          StrokeThickness="1.35"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Füllung (Ohne / Schraffur / Kreuzschraffur / Gefüllt; hidden if no selected shape supports fill) -->
+            <Grid x:Name="RowFill" ColumnSpacing="14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="LblFill" Grid.Column="0" Text="Füllung" FontSize="12.5" VerticalAlignment="Center"/>
+                <Border x:Name="FillPill" Grid.Column="1" CornerRadius="11" Padding="2" HorizontalAlignment="Right">
+                    <StackPanel Orientation="Horizontal" Spacing="2">
+                        <Button x:Name="BtnFillNone" Width="32" Height="32" Padding="0" CornerRadius="9" BorderThickness="0"
+                                ToolTipService.ToolTip="Ohne Füllung" Click="BtnFill_Click" Tag="none">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path x:Name="IconFillNone" Data="M5.5,5.5 H18.5 V18.5 H5.5 Z" StrokeThickness="1.8"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+                        <Button x:Name="BtnFillHachure" Width="32" Height="32" Padding="0" CornerRadius="9" BorderThickness="0"
+                                ToolTipService.ToolTip="Schraffur" Click="BtnFill_Click" Tag="hachure">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path x:Name="IconFillHachureBox" Data="M5.5,5.5 H18.5 V18.5 H5.5 Z" StrokeThickness="1.8"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                    <Path x:Name="IconFillHachureLines" Data="M5.5,11.5 L11.5,5.5 M5.5,17.5 L17.5,5.5 M11.5,18.5 L18.5,11.5" StrokeThickness="1.3"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+                        <Button x:Name="BtnFillCross" Width="32" Height="32" Padding="0" CornerRadius="9" BorderThickness="0"
+                                ToolTipService.ToolTip="Kreuzschraffur" Click="BtnFill_Click" Tag="cross">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path x:Name="IconFillCrossBox" Data="M5.5,5.5 H18.5 V18.5 H5.5 Z" StrokeThickness="1.8"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                    <Path x:Name="IconFillCrossLines"
+                                          Data="M5.5,11.5 L11.5,5.5 M5.5,17.5 L17.5,5.5 M11.5,18.5 L18.5,11.5 M5.5,12.5 L11.5,18.5 M5.5,6.5 L17.5,18.5 M11.5,5.5 L18.5,12.5"
+                                          StrokeThickness="1.3"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+                        <Button x:Name="BtnFillSolid" Width="32" Height="32" Padding="0" CornerRadius="9" BorderThickness="0"
+                                ToolTipService.ToolTip="Gefüllt" Click="BtnFill_Click" Tag="solid">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path x:Name="IconFillSolidBg" Data="M5.5,5.5 H18.5 V18.5 H5.5 Z" Opacity="0.35"/>
+                                    <Path x:Name="IconFillSolidBox" Data="M5.5,5.5 H18.5 V18.5 H5.5 Z" StrokeThickness="1.8"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </StackPanel>
+    </Border>
+</UserControl>

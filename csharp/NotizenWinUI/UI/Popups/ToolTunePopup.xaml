@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="NotizenWinUI.UI.Popups.ToolTunePopup"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:canvas="using:Microsoft.Graphics.Canvas.UI.Xaml">
+
+    <Border x:Name="RootBorder"
+            Width="280"
+            CornerRadius="14"
+            BorderThickness="1"
+            Padding="16,12,16,14">
+        <ScrollViewer VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      MaxHeight="520">
+            <StackPanel Spacing="0">
+                <!-- Width section -->
+                <Grid>
+                    <TextBlock x:Name="TxtToolLabel" Text="Stift" FontSize="14" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="TxtSizeVal" Text="3,5" FontSize="16" FontWeight="SemiBold"
+                               HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                </Grid>
+                <Slider x:Name="SldSize"
+                        Minimum="0" Maximum="1000" StepFrequency="1"
+                        IsThumbToolTipEnabled="False"
+                        Margin="0,2,0,4"
+                        ValueChanged="SldSize_ValueChanged"/>
+
+                <!-- Opacity section (Pen & Highlighter) -->
+                <StackPanel x:Name="OpacityPanel" Spacing="0" Margin="0,2,0,0">
+                    <Grid>
+                        <TextBlock x:Name="TxtOpacityLabel" Text="Deckkraft" FontSize="14" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="TxtOpacityVal" Text="100 %" FontSize="16" FontWeight="SemiBold"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    </Grid>
+                    <Slider x:Name="SldOpacity"
+                            Minimum="10" Maximum="100" StepFrequency="1"
+                            IsThumbToolTipEnabled="False"
+                            Margin="0,2,0,4"
+                            ValueChanged="SldOpacity_ValueChanged"/>
+                </StackPanel>
+
+                <!-- Tape patterns section (Tape only) -->
+                <StackPanel x:Name="TapePatternPanel" Spacing="6" Margin="0,2,0,6" Visibility="Collapsed">
+                    <Grid>
+                        <TextBlock x:Name="TxtTapePatLabel" Text="Muster" FontSize="14" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="TxtTapePatName" Text="Streifen" FontSize="14" FontWeight="SemiBold"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    </Grid>
+                    <Border x:Name="TapePatternHost"
+                            CornerRadius="12"
+                            BorderThickness="1"
+                            Padding="6,6">
+                        <Grid x:Name="TapePatternsGrid" ColumnSpacing="2"/>
+                    </Border>
+                </StackPanel>
+
+                <!-- 1€ Smoothing section (Pen & Highlighter) -->
+                <StackPanel x:Name="SmoothPanel" Spacing="0" Margin="0,2,0,0">
+                    <Grid>
+                        <TextBlock x:Name="TxtSmoothLabel" Text="Glättung" FontSize="14" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="TxtSmoothVal" Text="50 %" FontSize="16" FontWeight="SemiBold"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    </Grid>
+                    <Grid x:Name="SmoothPresetsGrid" ColumnSpacing="6" Margin="0,8,0,2"/>
+                    <Slider x:Name="SldSmooth"
+                            Minimum="0" Maximum="100" StepFrequency="1"
+                            IsThumbToolTipEnabled="False"
+                            Margin="0,2,0,4"
+                            ValueChanged="SldSmooth_ValueChanged"/>
+                </StackPanel>
+
+                <!-- Always Straight toggle (Highlighter & Tape) -->
+                <Grid x:Name="StraightPanel" Margin="0,6,0,8" Visibility="Collapsed">
+                    <Button x:Name="BtnStraight"
+                            Content="Immer gerade"
+                            HorizontalAlignment="Stretch"
+                            Height="34"
+                            CornerRadius="9"
+                            FontSize="13"
+                            Click="BtnStraight_Click"/>
+                </Grid>
+
+                <!-- Live Win2D preview (ℓℓℓℓ cursive smoothing / straight HL / Washi-Tape) -->
+                <Border x:Name="PreviewBorder"
+                        Height="84"
+                        CornerRadius="10"
+                        BorderThickness="1"
+                        Margin="0,4,0,0">
+                    <canvas:CanvasControl x:Name="PreviewCanvas" Draw="PreviewCanvas_Draw"/>
+                </Border>
+
+                <!-- Tape uncover all / cover all (Tape only) -->
+                <Grid x:Name="TapeAllPanel" ColumnSpacing="6" Margin="0,10,0,2" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="BtnTapeShowAll"
+                            Grid.Column="0"
+                            Content="Alle aufdecken"
+                            HorizontalAlignment="Stretch"
+                            Height="34"
+                            CornerRadius="9"
+                            FontSize="13"
+                            Click="BtnTapeShowAll_Click"/>
+                    <Button x:Name="BtnTapeHideAll"
+                            Grid.Column="1"
+                            Content="Alle abdecken"
+                            HorizontalAlignment="Stretch"
+                            Height="34"
+                            CornerRadius="9"
+                            FontSize="13"
+                            Click="BtnTapeHideAll_Click"/>
+                </Grid>
+
+                <!-- Contextual German hint -->
+                <TextBlock x:Name="TxtHint"
+                           FontSize="12"
+                           TextWrapping="Wrap"
+                           Margin="0,8,0,0"
+                           Visibility="Collapsed"/>
+            </StackPanel>
+        </ScrollViewer>
+    </Border>
+</UserControl>

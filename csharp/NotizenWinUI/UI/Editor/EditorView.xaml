@@ -1,0 +1,684 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="NotizenWinUI.UI.Editor.EditorView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:canvas="using:Microsoft.Graphics.Canvas.UI.Xaml"
+    IsTabStop="True">
+
+    <UserControl.Resources>
+        <Style x:Key="ToolbarIconBtnStyle" TargetType="Button">
+            <Setter Property="Width" Value="38"/>
+            <Setter Property="Height" Value="38"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+
+        <Style x:Key="SubBarIconBtnStyle" TargetType="Button">
+            <Setter Property="Width" Value="34"/>
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+
+        <Style x:Key="StyleChipBtnStyle" TargetType="Button">
+            <Setter Property="Width" Value="30"/>
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="CornerRadius" Value="7"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+
+        <Style x:Key="SelBarBtnStyle" TargetType="Button">
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="Padding" Value="10,0"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="FontSize" Value="13"/>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid x:Name="EditorRoot" Background="#111214">
+
+        <!-- 1. Single opaque DirectX SwapChainPanel (CanvasAlphaMode.Ignore) — zero transparency bug, 120Hz pen latency -->
+        <canvas:CanvasSwapChainPanel x:Name="ScenePanel" IsHitTestVisible="False"/>
+
+        <!-- 2. Unified Pen / Multi-Touch / Mouse / Drag-Drop Input Surface -->
+        <Grid x:Name="InputSurface"
+              Background="Transparent"
+              AllowDrop="True"
+              DragOver="InputSurface_DragOver"
+              Drop="InputSurface_Drop"/>
+
+        <!-- 3. Canvas-aligned Dynamic Overlays (Cornell button, Inline Text Editor, Selection Bar, ShapePop, TapeBubble, PasteMenu) -->
+        <Canvas x:Name="CanvasOverlayLayer">
+
+            <!-- Cornell "Verdecken" / "Aufdecken" pill button -->
+            <Button x:Name="BtnCornell"
+                    Visibility="Collapsed"
+                    Height="32"
+                    Padding="10,0,12,0"
+                    CornerRadius="16"
+                    BorderThickness="1"
+                    Click="BtnCornell_Click"
+                    ToolTipService.ToolTip="Notizen unscharf machen: mit den Stichworten links abfragen">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Viewbox Width="16" Height="16">
+                        <Canvas Width="24" Height="24">
+                            <Path Data="M 2.5,12 C 6,5.5 18,5.5 21.5,12 C 18,18.5 6,18.5 2.5,12 Z"
+                                  Stroke="#ECECEC" StrokeThickness="1.9" StrokeLineJoin="Round"/>
+                            <Ellipse Canvas.Left="9" Canvas.Top="9" Width="6" Height="6"
+                                     Stroke="#ECECEC" StrokeThickness="1.9"/>
+                        </Canvas>
+                    </Viewbox>
+                    <TextBlock x:Name="TxtCornellLabel" Text="Verdecken" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                </StackPanel>
+            </Button>
+
+            <!-- Floating Selection Action Bar (#selbar) -->
+            <Border x:Name="SelBar"
+                    Visibility="Collapsed"
+                    Padding="5,4"
+                    CornerRadius="13"
+                    BorderThickness="1"
+                    Background="#232427"
+                    BorderBrush="#36383C">
+                <StackPanel Orientation="Horizontal" Spacing="2">
+                    <Button x:Name="BtnSelColor" Content="Farbe übernehmen" Style="{StaticResource SelBarBtnStyle}" Click="BtnSelColor_Click"/>
+                    <Button x:Name="BtnSelSize" Content="Dicke übernehmen" Style="{StaticResource SelBarBtnStyle}" Click="BtnSelSize_Click"/>
+                    <Button x:Name="BtnSelGraph" Content="Graph ändern" Style="{StaticResource SelBarBtnStyle}" Visibility="Collapsed" Click="BtnSelGraph_Click"/>
+                    <Button x:Name="BtnSelNote" Content="Notiz" Style="{StaticResource SelBarBtnStyle}" Click="BtnSelNote_Click"/>
+                    <Button x:Name="BtnSelDup" Content="Duplizieren" Style="{StaticResource SelBarBtnStyle}" Click="BtnSelDup_Click"/>
+                    <Button x:Name="BtnSelSaveShape" Content="Als Form speichern" Style="{StaticResource SelBarBtnStyle}" Click="BtnSelSaveShape_Click"/>
+                    <Button x:Name="BtnSelDelete" Content="Löschen" Style="{StaticResource SelBarBtnStyle}" Foreground="#FF6B5E" Click="BtnSelDelete_Click"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Floating ShapeStylePopup host (#shapePop) -->
+            <Grid x:Name="ShapePopHost" Visibility="Collapsed"/>
+
+            <!-- Floating TapeBubblePopup host (#tapeMenu) -->
+            <Grid x:Name="TapeBubbleHost" Visibility="Collapsed"/>
+
+            <!-- Floating Long-Press / Right-Click Paste Bubble (#pasteMenu) -->
+            <Border x:Name="PasteMenuBorder"
+                    Visibility="Collapsed"
+                    Padding="4"
+                    CornerRadius="12"
+                    BorderThickness="1"
+                    Background="#232427"
+                    BorderBrush="#36383C">
+                <Button x:Name="BtnPasteHere"
+                        Height="34"
+                        Padding="12,0"
+                        CornerRadius="8"
+                        BorderThickness="0"
+                        Background="Transparent"
+                        Click="BtnPasteHere_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <FontIcon Glyph="&#xE77F;" FontSize="15"/>
+                        <TextBlock Text="Einfügen" FontSize="13.5" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+            </Border>
+        </Canvas>
+
+        <!-- Inline Rich Text Editor Host (covers stage so overlay can position editor + formatting bar + grips) -->
+        <Grid x:Name="TextEditorHost" Visibility="Collapsed"/>
+
+        <!-- 4. Floating Single-Row Responsive Top Toolbar (#bar) -->
+        <Border x:Name="ToolbarBorder"
+                VerticalAlignment="Top"
+                HorizontalAlignment="Stretch"
+                Margin="10,10,10,0"
+                Padding="8,5"
+                CornerRadius="16"
+                BorderThickness="1"
+                Background="#232427"
+                BorderBrush="#36383C">
+            <ScrollViewer HorizontalScrollMode="Auto"
+                          HorizontalScrollBarVisibility="Hidden"
+                          VerticalScrollMode="Disabled"
+                          VerticalScrollBarVisibility="Disabled">
+                <Grid MinHeight="40">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*" MinWidth="8"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Left + Center: Back, Title, Tools, Colors, Widths + Tune -->
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+                        <!-- Back to Book -->
+                        <Button x:Name="BtnBack" Style="{StaticResource ToolbarIconBtnStyle}"
+                                Click="BtnBack_Click" ToolTipService.ToolTip="Zurück zur Übersicht">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="M 15,18 L 9,12 L 15,6" Stroke="#ECECEC" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+
+                        <!-- Page Title -->
+                        <TextBox x:Name="TxtPageTitle"
+                                 MinWidth="84"
+                                 MaxWidth="220"
+                                 Height="34"
+                                 Padding="8,5,8,5"
+                                 FontSize="14.5"
+                                 FontWeight="SemiBold"
+                                 BorderThickness="1"
+                                 BorderBrush="Transparent"
+                                 Background="Transparent"
+                                 VerticalAlignment="Center"
+                                 PlaceholderText="Ohne Titel"
+                                 IsSpellCheckEnabled="False"
+                                 TextChanged="TxtPageTitle_TextChanged"
+                                 KeyDown="TxtPageTitle_KeyDown"/>
+
+                        <Border x:Name="Sep1" Width="1" Height="26" Background="#36383C" Margin="3,0"/>
+
+                        <!-- Tools: Pen, Highlighter, Text, Shape, Lasso, Tape, Eraser, Hand -->
+                        <Button x:Name="BtnPen" Style="{StaticResource ToolbarIconBtnStyle}" Tag="Pen" Click="ToolButton_Click" ToolTipService.ToolTip="Stift (P)">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="M 16.5,3.5 C 17.7,2.3 19.6,2.3 20.5,3.5 C 21.7,4.4 21.7,6.3 20.5,7.5 L 7,20 L 3,21 L 4,17 Z M 14,6 L 18,10"
+                                          Stroke="#ECECEC" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+
+                        <Button x:Name="BtnHl" Style="{StaticResource ToolbarIconBtnStyle}" Tag="Highlighter" Click="ToolButton_Click" ToolTipService.ToolTip="Textmarker (M)">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="M 9,11 L 3,17 L 3,20 L 12,20 L 15,17 M 22,12 L 17.4,16.6 C 16.6,17.4 15.4,17.4 14.6,16.6 L 9.4,11.4 C 8.6,10.6 8.6,9.4 9.4,8.6 L 14,4"
+                                          Stroke="#ECECEC" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+
+                        <Button x:Name="BtnText" Style="{StaticResource ToolbarIconBtnStyle}" Tag="Text" Click="ToolButton_Click" ToolTipService.ToolTip="Text: antippen schreibt, Text antippen bearbeitet (X)">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="M 5,7 L 5,4.5 L 19,4.5 L 19,7 M 12,4.5 L 12,19.5 M 9,19.5 L 15,19.5"
+                                          Stroke="#ECECEC" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+
+                        <Button x:Name="BtnShape" Style="{StaticResource ToolbarIconBtnStyle}" Tag="Shape" Click="ToolButton_Click" ToolTipService.ToolTip="Formen (F)">
+                            <Grid x:Name="BtnShapeIconHost" Width="20" Height="20"/>
+                        </Button>
+
+                        <Button x:Name="BtnLasso" Style="{StaticResource ToolbarIconBtnStyle}" Tag="Lasso" Click="ToolButton_Click" ToolTipService.ToolTip="Auswählen / Verschieben (L)">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Ellipse Canvas.Left="3.5" Canvas.Top="4" Width="17" Height="11"
+                                             Stroke="#ECECEC" StrokeThickness="1.8" StrokeDashArray="2.2,2.2"/>
+                                    <Path Data="M 7.5,14.2 C 6.3,15.8 6.9,18 9,19"
+                                          Stroke="#ECECEC" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+
+                        <Button x:Name="BtnTape" Style="{StaticResource ToolbarIconBtnStyle}" Tag="Tape" Click="ToolButton_Click" ToolTipService.ToolTip="Tape: abdecken, antippen deckt auf (T)">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="M 7.1,21.1 L 21.1,7.1 L 18,6 L 16.9,2.9 L 2.9,16.9 L 6,18 Z M 8.6,12.6 L 11.4,15.4 M 12.6,8.6 L 15.4,11.4"
+                                          Stroke="#ECECEC" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+
+                        <Button x:Name="BtnEraser" Style="{StaticResource ToolbarIconBtnStyle}" Tag="Eraser" Click="ToolButton_Click" ToolTipService.ToolTip="Radierer (E) – auch Stift-Ende">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="M 7,21 L 19,21 M 5.4,13.6 L 12.6,6.4 C 13.4,5.6 14.6,5.6 15.4,6.4 L 18.6,9.6 C 19.4,10.4 19.4,11.6 18.6,12.4 L 11.5,19.5 L 8.4,19.5 L 5.4,16.4 C 4.6,15.6 4.6,14.4 5.4,13.6 Z M 9,10 L 14,15"
+                                          Stroke="#ECECEC" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+
+                        <Button x:Name="BtnHand" Style="{StaticResource ToolbarIconBtnStyle}" Tag="Hand" Click="ToolButton_Click" ToolTipService.ToolTip="Verschieben der Ansicht (H / Leertaste)">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="M 18,11 L 18,6 C 18,4.9 17.1,4 16,4 C 14.9,4 14,4.9 14,6 L 14,11 M 14,10 L 14,4 C 14,2.9 13.1,2 12,2 C 10.9,2 10,2.9 10,4 L 10,10 M 10,10.5 L 10,6 C 10,4.9 9.1,4 8,4 C 6.9,4 6,4.9 6,6 L 6,14 C 6,18.4 9.6,22 14,22 C 18.4,22 22,18.4 22,14 L 22,11 C 22,9.9 21.1,9 20,9 C 18.9,9 18,9.9 18,11"
+                                          Stroke="#ECECEC" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+
+                        <Border x:Name="Sep2" Width="1" Height="26" Background="#36383C" Margin="3,0"/>
+
+                        <!-- Dynamic Color Swatches (Pen/HL or Tape palette + Rainbow custom color button) -->
+                        <StackPanel x:Name="ColorPalettePanel" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" MinWidth="248"/>
+
+                        <Border x:Name="Sep3" Width="1" Height="26" Background="#36383C" Margin="3,0"/>
+
+                        <!-- Dynamic Width Chips + Tune Button -->
+                        <StackPanel Orientation="Horizontal" Spacing="1" VerticalAlignment="Center">
+                            <StackPanel x:Name="WidthPalettePanel" Orientation="Horizontal" Spacing="1" VerticalAlignment="Center" MinWidth="156"/>
+                            <Button x:Name="BtnTune" Style="{StaticResource ToolbarIconBtnStyle}" Click="BtnTune_Click" ToolTipService.ToolTip="Einstellungen des Werkzeugs">
+                                <Viewbox Width="20" Height="20">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="M 4,6 L 13,6 M 17,6 L 20,6 M 4,12 L 7,12 M 11,12 L 20,12 M 4,18 L 15,18 M 19,18 L 20,18"
+                                              Stroke="#ECECEC" StrokeThickness="1.8" StrokeStartLineCap="Round"/>
+                                        <Ellipse Canvas.Left="13" Canvas.Top="4" Width="4" Height="4" Stroke="#ECECEC" StrokeThickness="1.8"/>
+                                        <Ellipse Canvas.Left="7" Canvas.Top="10" Width="4" Height="4" Stroke="#ECECEC" StrokeThickness="1.8"/>
+                                        <Ellipse Canvas.Left="15" Canvas.Top="16" Width="4" Height="4" Stroke="#ECECEC" StrokeThickness="1.8"/>
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- Right: Insert, Sheet controls, Bg, Snap, Undo/Redo, Zoom, Dark, More -->
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+
+                        <!-- Insert Image / PDF (#imgMenu) -->
+                        <Button x:Name="BtnInsert" Style="{StaticResource ToolbarIconBtnStyle}"
+                                ToolTipService.ToolTip="Einfügen: Bild (aus der Zwischenablage oder einer Datei) oder PDF">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Rectangle Canvas.Left="3" Canvas.Top="4" Width="18" Height="16" RadiusX="2" RadiusY="2" Stroke="#ECECEC" StrokeThickness="1.8"/>
+                                    <Ellipse Canvas.Left="7" Canvas.Top="8" Width="4" Height="4" Stroke="#ECECEC" StrokeThickness="1.8"/>
+                                    <Path Data="M 21,16 L 16,11 L 7,20" Stroke="#ECECEC" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                            <Button.Flyout>
+                                <MenuFlyout Placement="Bottom">
+                                    <MenuFlyoutItem x:Name="MnuImgClip" Text="Aus der Zwischenablage" Click="MnuImgClip_Click">
+                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE77F;"/></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutItem x:Name="MnuImgFile" Text="Bild aus einer Datei …" Click="MnuImgFile_Click">
+                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xEB9F;"/></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutItem x:Name="MnuImgPdf" Text="PDF einfügen …" Click="MnuImgPdf_Click">
+                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xEA90;"/></MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutSeparator/>
+                                    <MenuFlyoutItem Text="Tipp: Win + Umschalt + S, dann Strg + V" IsEnabled="False"/>
+                                </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
+
+                        <!-- Fixed-paper controls: +Blatt and Sheet counter (only visible on DIN A4/A3/Cornell) -->
+                        <Button x:Name="BtnAddSheet" Style="{StaticResource ToolbarIconBtnStyle}" Visibility="Collapsed"
+                                Click="BtnAddSheet_Click" ToolTipService.ToolTip="Blatt hinzufügen (hinter dem aktuellen Blatt)">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="M 14,2 L 6,2 C 4.9,2 4,2.9 4,4 L 4,20 C 4,21.1 4.9,22 6,22 L 18,22 C 19.1,22 20,21.1 20,20 L 20,8 Z M 14,2 L 14,8 L 20,8 M 12,11 L 12,18 M 8.5,14.5 L 15.5,14.5"
+                                          Stroke="#ECECEC" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+
+                        <TextBlock x:Name="TxtSheetCounter"
+                                   Visibility="Collapsed"
+                                   Text="1 / 1"
+                                   MinWidth="42"
+                                   Padding="4,0"
+                                   FontSize="13.5"
+                                   TextAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   Foreground="#9A9AA0"
+                                   ToolTipService.ToolTip="Aktuelles Blatt"/>
+
+                        <!-- Background Pattern Menu (#bgMenu) -->
+                        <Button x:Name="BtnBg" Style="{StaticResource ToolbarIconBtnStyle}" ToolTipService.ToolTip="Hintergrund">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Ellipse Tag="fill" Canvas.Left="3.6" Canvas.Top="3.6" Width="2.8" Height="2.8" Fill="#ECECEC"/>
+                                    <Ellipse Tag="fill" Canvas.Left="10.6" Canvas.Top="3.6" Width="2.8" Height="2.8" Fill="#ECECEC"/>
+                                    <Ellipse Tag="fill" Canvas.Left="17.6" Canvas.Top="3.6" Width="2.8" Height="2.8" Fill="#ECECEC"/>
+                                    <Ellipse Tag="fill" Canvas.Left="3.6" Canvas.Top="10.6" Width="2.8" Height="2.8" Fill="#ECECEC"/>
+                                    <Ellipse Tag="fill" Canvas.Left="10.6" Canvas.Top="10.6" Width="2.8" Height="2.8" Fill="#ECECEC"/>
+                                    <Ellipse Tag="fill" Canvas.Left="17.6" Canvas.Top="10.6" Width="2.8" Height="2.8" Fill="#ECECEC"/>
+                                    <Ellipse Tag="fill" Canvas.Left="3.6" Canvas.Top="17.6" Width="2.8" Height="2.8" Fill="#ECECEC"/>
+                                    <Ellipse Tag="fill" Canvas.Left="10.6" Canvas.Top="17.6" Width="2.8" Height="2.8" Fill="#ECECEC"/>
+                                    <Ellipse Tag="fill" Canvas.Left="17.6" Canvas.Top="17.6" Width="2.8" Height="2.8" Fill="#ECECEC"/>
+                                </Canvas>
+                            </Viewbox>
+                            <Button.Flyout>
+                                <MenuFlyout Placement="Bottom" Opening="BgFlyout_Opening">
+                                    <ToggleMenuFlyoutItem x:Name="MnuBgDots" Text="Punkte" Tag="Dots" Click="BgMenuItem_Click"/>
+                                    <ToggleMenuFlyoutItem x:Name="MnuBgGrid" Text="Kariert" Tag="Grid" Click="BgMenuItem_Click"/>
+                                    <ToggleMenuFlyoutItem x:Name="MnuBgLines" Text="Liniert" Tag="Lines" Click="BgMenuItem_Click"/>
+                                    <ToggleMenuFlyoutItem x:Name="MnuBgBlank" Text="Leer" Tag="Blank" Click="BgMenuItem_Click"/>
+                                </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
+
+                        <!-- Grid Snap Toggle (G) -->
+                        <Button x:Name="BtnSnap" Style="{StaticResource ToolbarIconBtnStyle}" Click="BtnSnap_Click" ToolTipService.ToolTip="Am Raster ausrichten (G)">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="M 5,4 L 9.4,4 L 9.4,11 C 9.4,12.4 10.6,13.6 12,13.6 C 13.4,13.6 14.6,12.4 14.6,11 L 14.6,4 L 19,4 L 19,11 C 19,14.9 15.9,18 12,18 C 8.1,18 5,14.9 5,11 Z M 5,7.6 L 9.4,7.6 M 14.6,7.6 L 19,7.6"
+                                          Stroke="#ECECEC" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+
+                        <Border x:Name="Sep4" Width="1" Height="26" Background="#36383C" Margin="3,0"/>
+
+                        <!-- Undo / Redo -->
+                        <Button x:Name="BtnUndo" Style="{StaticResource ToolbarIconBtnStyle}" Click="BtnUndo_Click" ToolTipService.ToolTip="Rückgängig (Strg+Z, Zwei-Finger-Tipp)">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="M 9,14 L 4,9 L 9,4 M 4,9 L 15,9 C 17.8,9 20,11.2 20,14 C 20,16.8 17.8,19 15,19 L 12,19"
+                                          Stroke="#ECECEC" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+
+                        <Button x:Name="BtnRedo" Style="{StaticResource ToolbarIconBtnStyle}" Click="BtnRedo_Click" ToolTipService.ToolTip="Wiederholen (Strg+Y)">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="M 15,14 L 20,9 L 15,4 M 20,9 L 9,9 C 6.2,9 4,11.2 4,14 C 4,16.8 6.2,19 9,19 L 12,19"
+                                          Stroke="#ECECEC" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                        </Button>
+
+                        <!-- Zoom % (click resets to 100%) -->
+                        <Button x:Name="BtnZoom"
+                                Height="38"
+                                MinWidth="56"
+                                Padding="8,0"
+                                CornerRadius="10"
+                                BorderThickness="0"
+                                Background="Transparent"
+                                Click="BtnZoom_Click"
+                                ToolTipService.ToolTip="Auf 100 % zurücksetzen (Strg+0)">
+                            <TextBlock x:Name="TxtZoom" Text="100 %" FontSize="13.5" Foreground="#9A9AA0"/>
+                        </Button>
+
+                        <!-- Darkmode Toggle -->
+                        <Button x:Name="BtnDark" Style="{StaticResource ToolbarIconBtnStyle}" Click="BtnDark_Click" ToolTipService.ToolTip="Hell / Dunkel">
+                            <FontIcon x:Name="IcoDark" Glyph="&#xE706;" FontSize="17"/>
+                        </Button>
+
+                        <!-- More Menu (⋯) -->
+                        <Button x:Name="BtnMore" Style="{StaticResource ToolbarIconBtnStyle}" ToolTipService.ToolTip="Mehr">
+                            <Viewbox Width="20" Height="20">
+                                <Canvas Width="24" Height="24">
+                                    <Ellipse Tag="fill" Canvas.Left="3.2" Canvas.Top="10.2" Width="3.6" Height="3.6" Fill="#ECECEC"/>
+                                    <Ellipse Tag="fill" Canvas.Left="10.2" Canvas.Top="10.2" Width="3.6" Height="3.6" Fill="#ECECEC"/>
+                                    <Ellipse Tag="fill" Canvas.Left="17.2" Canvas.Top="10.2" Width="3.6" Height="3.6" Fill="#ECECEC"/>
+                                </Canvas>
+                            </Viewbox>
+                            <Button.Flyout>
+                                <MenuFlyout Placement="BottomEdgeAlignedRight" Opening="MoreFlyout_Opening">
+                                    <MenuFlyoutItem x:Name="MnuFit" Text="Alles anzeigen" Click="MnuFit_Click"/>
+                                    <MenuFlyoutItem x:Name="MnuFinger" Text="Mit dem Finger zeichnen: aus" Click="MnuFinger_Click"/>
+                                    <MenuFlyoutItem x:Name="MnuFullscreen" Text="Vollbild (F11)" Click="MnuFullscreen_Click"/>
+                                    <MenuFlyoutSeparator/>
+                                    <MenuFlyoutItem x:Name="MnuExportPdf" Text="Als PDF exportieren" Click="MnuExportPdf_Click"/>
+                                    <MenuFlyoutItem x:Name="MnuExportPng" Text="Als Bild exportieren (PNG)" Click="MnuExportPng_Click"/>
+                                    <MenuFlyoutSeparator/>
+                                    <ToggleMenuFlyoutItem x:Name="MnuPerfHud" Text="Performance-HUD" Click="MnuPerfHud_Click"/>
+                                    <MenuFlyoutItem x:Name="MnuStress500" Text="Stress-Test: +500 Striche" Click="MnuStress500_Click"/>
+                                    <MenuFlyoutItem x:Name="MnuStress2000" Text="Stress-Test: +2000 Striche" Click="MnuStress2000_Click"/>
+                                    <MenuFlyoutSeparator/>
+                                    <MenuFlyoutItem x:Name="MnuClearPage" Text="Seite leeren" Foreground="#FF6B5E" Click="MnuClearPage_Click"/>
+                                </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </ScrollViewer>
+        </Border>
+
+        <!-- 5. Shape Sub-Bar (#shapeBar) — visible below top bar whenever Shape tool is active -->
+        <Border x:Name="ShapeSubBar"
+                Visibility="Collapsed"
+                VerticalAlignment="Top"
+                HorizontalAlignment="Left"
+                Margin="14,68,14,0"
+                Padding="6,5"
+                CornerRadius="14"
+                BorderThickness="1"
+                Background="#232427"
+                BorderBrush="#36383C">
+            <ScrollViewer HorizontalScrollMode="Auto"
+                          HorizontalScrollBarVisibility="Hidden"
+                          VerticalScrollMode="Disabled"
+                          VerticalScrollBarVisibility="Disabled">
+                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                    <!-- 8 Basic Shapes -->
+                    <StackPanel x:Name="BasicShapesPanel" Orientation="Horizontal" Spacing="2">
+                        <Button x:Name="BtnShLine" Style="{StaticResource SubBarIconBtnStyle}" Tag="line" Click="ShapePick_Click" ToolTipService.ToolTip="Linie">
+                            <Viewbox Width="18" Height="18"><Canvas Width="24" Height="24"><Path Data="M 4.5,19.5 L 19.5,4.5" Stroke="#ECECEC" StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/></Canvas></Viewbox>
+                        </Button>
+                        <Button x:Name="BtnShArrow" Style="{StaticResource SubBarIconBtnStyle}" Tag="arrow" Click="ShapePick_Click" ToolTipService.ToolTip="Pfeil">
+                            <Viewbox Width="18" Height="18"><Canvas Width="24" Height="24"><Path Data="M 4.5,19.5 L 14.2,9.8" Stroke="#ECECEC" StrokeThickness="1.9" StrokeStartLineCap="Round"/><Path Tag="fill" Data="M 19.5,4.5 L 16,13 Q 14.9,9.1 11,8 Z" Fill="#ECECEC"/></Canvas></Viewbox>
+                        </Button>
+                        <Button x:Name="BtnShArrow2" Style="{StaticResource SubBarIconBtnStyle}" Tag="arrow2" Click="ShapePick_Click" ToolTipService.ToolTip="Doppelpfeil">
+                            <Viewbox Width="18" Height="18"><Canvas Width="24" Height="24"><Path Data="M 8.9,15.1 L 15.1,8.9" Stroke="#ECECEC" StrokeThickness="1.9" StrokeStartLineCap="Round"/><Path Tag="fill" Data="M 19.5,4.5 L 16.6,11.5 Q 15.7,8.3 12.5,7.4 Z M 4.5,19.5 L 7.4,12.5 Q 8.3,15.7 11.5,16.6 Z" Fill="#ECECEC"/></Canvas></Viewbox>
+                        </Button>
+                        <Button x:Name="BtnShRect" Style="{StaticResource SubBarIconBtnStyle}" Tag="rect" Click="ShapePick_Click" ToolTipService.ToolTip="Rechteck">
+                            <Viewbox Width="18" Height="18"><Canvas Width="24" Height="24"><Rectangle Canvas.Left="3.5" Canvas.Top="6" Width="17" Height="12" RadiusX="1" RadiusY="1" Stroke="#ECECEC" StrokeThickness="1.9"/></Canvas></Viewbox>
+                        </Button>
+                        <Button x:Name="BtnShEllipse" Style="{StaticResource SubBarIconBtnStyle}" Tag="ellipse" Click="ShapePick_Click" ToolTipService.ToolTip="Ellipse">
+                            <Viewbox Width="18" Height="18"><Canvas Width="24" Height="24"><Ellipse Canvas.Left="3.2" Canvas.Top="5.7" Width="17.6" Height="12.6" Stroke="#ECECEC" StrokeThickness="1.9"/></Canvas></Viewbox>
+                        </Button>
+                        <Button x:Name="BtnShTri" Style="{StaticResource SubBarIconBtnStyle}" Tag="tri" Click="ShapePick_Click" ToolTipService.ToolTip="Dreieck">
+                            <Viewbox Width="18" Height="18"><Canvas Width="24" Height="24"><Path Data="M 12,4.5 L 20.5,19.5 L 3.5,19.5 Z" Stroke="#ECECEC" StrokeThickness="1.9" StrokeLineJoin="Round"/></Canvas></Viewbox>
+                        </Button>
+                        <Button x:Name="BtnShRTri" Style="{StaticResource SubBarIconBtnStyle}" Tag="rtri" Click="ShapePick_Click" ToolTipService.ToolTip="Rechtwinkliges Dreieck">
+                            <Viewbox Width="18" Height="18"><Canvas Width="24" Height="24"><Path Data="M 5,4.5 L 5,19.5 L 19.5,19.5 Z M 5,16 L 8.5,16 L 8.5,19.5" Stroke="#ECECEC" StrokeThickness="1.9" StrokeLineJoin="Round"/></Canvas></Viewbox>
+                        </Button>
+                        <Button x:Name="BtnShDiamond" Style="{StaticResource SubBarIconBtnStyle}" Tag="diamond" Click="ShapePick_Click" ToolTipService.ToolTip="Raute">
+                            <Viewbox Width="18" Height="18"><Canvas Width="24" Height="24"><Path Data="M 12,3.5 L 19.5,12 L 12,20.5 L 4.5,12 Z" Stroke="#ECECEC" StrokeThickness="1.9" StrokeLineJoin="Round"/></Canvas></Viewbox>
+                        </Button>
+                    </StackPanel>
+
+                    <Border x:Name="SbSep1" Width="1" Height="22" Background="#36383C" Margin="3,0"/>
+
+                    <!-- 3 Coordinate Systems (Graphs) + Graph Settings gear -->
+                    <StackPanel x:Name="GraphsPanel" Orientation="Horizontal" Spacing="2">
+                        <Button x:Name="BtnShAxes2" Style="{StaticResource SubBarIconBtnStyle}" Tag="axes2" Click="ShapePick_Click" ToolTipService.ToolTip="Koordinatensystem (x, y)">
+                            <Viewbox Width="18" Height="18"><Canvas Width="24" Height="24">
+                                <Path Data="M 2.5,12 L 17.5,12 M 12,21.5 L 12,6.5" Stroke="#ECECEC" StrokeThickness="1.8" StrokeStartLineCap="Round"/>
+                                <Path Tag="fill" Data="M 21.5,12 L 17,10.1 Q 18.1,12 17,13.9 Z M 12,2.5 L 13.9,7 Q 12,5.9 10.1,7 Z" Fill="#ECECEC"/>
+                                <Path Data="M 7,10.8 L 7,13.2 M 16.2,10.8 L 16.2,13.2 M 10.8,7.4 L 13.2,7.4 M 10.8,16.6 L 13.2,16.6" Stroke="#ECECEC" StrokeThickness="1.2" StrokeStartLineCap="Round"/>
+                            </Canvas></Viewbox>
+                        </Button>
+                        <Button x:Name="BtnShAxes2P" Style="{StaticResource SubBarIconBtnStyle}" Tag="axes2p" Click="ShapePick_Click" ToolTipService.ToolTip="Nur positiv (x, y)">
+                            <Viewbox Width="18" Height="18"><Canvas Width="24" Height="24">
+                                <Path Data="M 4.5,19.5 L 17.5,19.5 M 4.5,19.5 L 4.5,6.5" Stroke="#ECECEC" StrokeThickness="1.8" StrokeStartLineCap="Round"/>
+                                <Path Tag="fill" Data="M 21.5,19.5 L 17,17.6 Q 18.1,19.5 17,21.4 Z M 4.5,2.5 L 6.4,7 Q 4.5,5.9 2.6,7 Z" Fill="#ECECEC"/>
+                                <Path Data="M 9.5,18.3 L 9.5,20.7 M 14.5,18.3 L 14.5,20.7 M 3.3,14.5 L 5.7,14.5 M 3.3,9.5 L 5.7,9.5" Stroke="#ECECEC" StrokeThickness="1.2" StrokeStartLineCap="Round"/>
+                            </Canvas></Viewbox>
+                        </Button>
+                        <Button x:Name="BtnShAxes3" Style="{StaticResource SubBarIconBtnStyle}" Tag="axes3" Click="ShapePick_Click" ToolTipService.ToolTip="3D (x, y, z)">
+                            <Viewbox Width="18" Height="18"><Canvas Width="24" Height="24">
+                                <Path Data="M 10,14 L 10,6.5 M 10,14 L 17.5,14 M 10,14 L 5.8,18.2" Stroke="#ECECEC" StrokeThickness="1.8" StrokeStartLineCap="Round"/>
+                                <Path Tag="fill" Data="M 10,2.5 L 11.9,7 Q 10,5.9 8.1,7 Z M 21.5,14 L 17,12.1 Q 18.1,14 17,15.9 Z M 3,21 L 4.8,16.5 Q 5.4,18.6 7.5,19.2 Z" Fill="#ECECEC"/>
+                                <Path Data="M 15,12.8 L 15,15.2 M 8.8,9 L 11.2,9 M 6.2,16.9 L 7.9,18.6" Stroke="#ECECEC" StrokeThickness="1.2" StrokeStartLineCap="Round"/>
+                            </Canvas></Viewbox>
+                        </Button>
+                        <Button x:Name="BtnGraphSettings" Style="{StaticResource SubBarIconBtnStyle}" Click="BtnGraphSettings_Click"
+                                ToolTipService.ToolTip="Koordinatensysteme: Abstand der Teilstriche und Beschriftung der Achsen">
+                            <Viewbox Width="18" Height="18"><Canvas Width="24" Height="24">
+                                <Path Data="M 4,6 L 13,6 M 17,6 L 20,6 M 4,12 L 7,12 M 11,12 L 20,12 M 4,18 L 15,18 M 19,18 L 20,18" Stroke="#ECECEC" StrokeThickness="1.8" StrokeStartLineCap="Round"/>
+                                <Ellipse Canvas.Left="13" Canvas.Top="4" Width="4" Height="4" Stroke="#ECECEC" StrokeThickness="1.8"/>
+                                <Ellipse Canvas.Left="7" Canvas.Top="10" Width="4" Height="4" Stroke="#ECECEC" StrokeThickness="1.8"/>
+                                <Ellipse Canvas.Left="15" Canvas.Top="16" Width="4" Height="4" Stroke="#ECECEC" StrokeThickness="1.8"/>
+                            </Canvas></Viewbox>
+                        </Button>
+                    </StackPanel>
+
+                    <Border x:Name="SbSep2" Width="1" Height="22" Background="#36383C" Margin="3,0"/>
+
+                    <!-- Custom Shapes Button (#sbCustom) -->
+                    <Button x:Name="BtnCustomShapes" Height="34" Padding="7,0,5,0" CornerRadius="8" BorderThickness="0" Background="Transparent"
+                            Click="BtnCustomShapes_Click" ToolTipService.ToolTip="Eigene Formen">
+                        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                            <Grid x:Name="CustomShapeBtnIconHost" Width="20" Height="20">
+                                <Viewbox Width="18" Height="18">
+                                    <Canvas Width="24" Height="24">
+                                        <Rectangle Canvas.Left="3" Canvas.Top="10.5" Width="10.5" Height="10.5" RadiusX="1.6" RadiusY="1.6" Stroke="#ECECEC" StrokeThickness="1.8"/>
+                                        <Path Data="M 10.6,10.5 A 6,6 0 1 1 17.5,17.4" Stroke="#ECECEC" StrokeThickness="1.8" StrokeStartLineCap="Round"/>
+                                    </Canvas>
+                                </Viewbox>
+                            </Grid>
+                            <FontIcon Glyph="&#xE70D;" FontSize="10" Opacity="0.75"/>
+                        </StackPanel>
+                    </Button>
+
+                    <Border x:Name="SbSep3" Width="1" Height="22" Background="#36383C" Margin="3,0"/>
+
+                    <!-- Inline Basic Shape Style Toggles (#shStyle): Kontur, Kanten, Sauberkeit, Füllung -->
+                    <StackPanel x:Name="ShapeStylePanel" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <!-- Kontur -->
+                        <Border x:Name="GrpDash" CornerRadius="8" BorderThickness="1" BorderBrush="#36383C" Padding="2">
+                            <StackPanel Orientation="Horizontal" Spacing="1">
+                                <Button x:Name="BtnDsSolid" Style="{StaticResource StyleChipBtnStyle}" Tag="solid" Click="ShapeDash_Click" ToolTipService.ToolTip="Kontur durchgezogen">
+                                    <Viewbox Width="17" Height="17"><Canvas Width="24" Height="24"><Path Data="M 3.5,12 L 20.5,12" Stroke="#ECECEC" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/></Canvas></Viewbox>
+                                </Button>
+                                <Button x:Name="BtnDsDash" Style="{StaticResource StyleChipBtnStyle}" Tag="dash" Click="ShapeDash_Click" ToolTipService.ToolTip="Kontur gestrichelt">
+                                    <Viewbox Width="17" Height="17"><Canvas Width="24" Height="24"><Path Data="M 3,12 L 7.5,12 M 9.75,12 L 14.25,12 M 16.5,12 L 21,12" Stroke="#ECECEC" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/></Canvas></Viewbox>
+                                </Button>
+                                <Button x:Name="BtnDsDot" Style="{StaticResource StyleChipBtnStyle}" Tag="dot" Click="ShapeDash_Click" ToolTipService.ToolTip="Kontur gepunktet">
+                                    <Viewbox Width="17" Height="17"><Canvas Width="24" Height="24">
+                                        <Ellipse Tag="fill" Canvas.Left="2.6" Canvas.Top="10.6" Width="2.8" Height="2.8" Fill="#ECECEC"/>
+                                        <Ellipse Tag="fill" Canvas.Left="7.9" Canvas.Top="10.6" Width="2.8" Height="2.8" Fill="#ECECEC"/>
+                                        <Ellipse Tag="fill" Canvas.Left="13.2" Canvas.Top="10.6" Width="2.8" Height="2.8" Fill="#ECECEC"/>
+                                        <Ellipse Tag="fill" Canvas.Left="18.6" Canvas.Top="10.6" Width="2.8" Height="2.8" Fill="#ECECEC"/>
+                                    </Canvas></Viewbox>
+                                </Button>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Kanten -->
+                        <Border x:Name="GrpRound" CornerRadius="8" BorderThickness="1" BorderBrush="#36383C" Padding="2">
+                            <StackPanel Orientation="Horizontal" Spacing="1">
+                                <Button x:Name="BtnRnd0" Style="{StaticResource StyleChipBtnStyle}" Tag="0" Click="ShapeRound_Click" ToolTipService.ToolTip="Kanten eckig">
+                                    <Viewbox Width="17" Height="17"><Canvas Width="24" Height="24">
+                                        <Path Data="M 6,20 L 6,11.5 M 11.5,6 L 20,6" Stroke="#ECECEC" Opacity="0.35" StrokeThickness="2" StrokeStartLineCap="Round"/>
+                                        <Path Data="M 6,11.5 L 6,6 L 11.5,6" Stroke="#ECECEC" StrokeThickness="2" StrokeStartLineCap="Round" StrokeLineJoin="Round"/>
+                                    </Canvas></Viewbox>
+                                </Button>
+                                <Button x:Name="BtnRnd1" Style="{StaticResource StyleChipBtnStyle}" Tag="1" Click="ShapeRound_Click" ToolTipService.ToolTip="Kanten rund">
+                                    <Viewbox Width="17" Height="17"><Canvas Width="24" Height="24">
+                                        <Path Data="M 6,20 L 6,13.5 M 13.5,6 L 20,6" Stroke="#ECECEC" Opacity="0.35" StrokeThickness="2" StrokeStartLineCap="Round"/>
+                                        <Path Data="M 6,13.5 L 6,12 A 6,6 0 0 1 12,6 L 13.5,6" Stroke="#ECECEC" StrokeThickness="2" StrokeStartLineCap="Round"/>
+                                    </Canvas></Viewbox>
+                                </Button>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Sauberkeit -->
+                        <Border x:Name="GrpSlop" CornerRadius="8" BorderThickness="1" BorderBrush="#36383C" Padding="2">
+                            <StackPanel Orientation="Horizontal" Spacing="1">
+                                <Button x:Name="BtnSl0" Style="{StaticResource StyleChipBtnStyle}" Tag="0" Click="ShapeSlop_Click" ToolTipService.ToolTip="Exakt">
+                                    <Viewbox Width="17" Height="17"><Canvas Width="24" Height="24"><Rectangle Canvas.Left="5.5" Canvas.Top="5.5" Width="13" Height="13" Stroke="#ECECEC" StrokeThickness="1.9"/></Canvas></Viewbox>
+                                </Button>
+                                <Button x:Name="BtnSl1" Style="{StaticResource StyleChipBtnStyle}" Tag="1" Click="ShapeSlop_Click" ToolTipService.ToolTip="Leicht von Hand">
+                                    <Viewbox Width="17" Height="17"><Canvas Width="24" Height="24"><Path Data="M 4.8,5.7 C 9.2,5.2 13.8,5.5 19,5.4 M 18.6,4.9 C 19,9.5 18.8,13.9 18.7,18.9 M 19.3,18.4 C 14.7,18.9 10.2,18.7 5.3,18.3 M 5.6,19.3 C 5.2,14.8 5.3,10.3 5.5,5.2" Stroke="#ECECEC" StrokeThickness="1.8" StrokeStartLineCap="Round"/></Canvas></Viewbox>
+                                </Button>
+                                <Button x:Name="BtnSl2" Style="{StaticResource StyleChipBtnStyle}" Tag="2" Click="ShapeSlop_Click" ToolTipService.ToolTip="Skizzenhaft">
+                                    <Viewbox Width="17" Height="17"><Canvas Width="24" Height="24">
+                                        <Path Data="M 4.6,5.9 C 9,5.3 13.8,5.7 19.2,5.4 M 18.8,4.6 C 19.3,9.3 19.1,14 18.8,19.2 M 19.4,18.6 C 14.8,19.2 10,18.9 4.8,18.6 M 5.5,19.4 C 5,14.8 5.2,10.1 5.7,4.8" Stroke="#ECECEC" StrokeThickness="1.35" StrokeStartLineCap="Round"/>
+                                        <Path Data="M 5.3,4.4 C 9.5,5.3 14.1,5 18.9,5.3 M 20,5.6 C 19.4,10 19.6,14.6 20.2,19.2 M 18.6,19.9 C 14.2,19.1 9.9,19.4 5.2,19.2 M 4.1,18.7 C 4.5,14.4 4.2,9.9 3.8,5.3" Stroke="#ECECEC" StrokeThickness="1.35" StrokeStartLineCap="Round"/>
+                                    </Canvas></Viewbox>
+                                </Button>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Füllung -->
+                        <Border x:Name="GrpFill" CornerRadius="8" BorderThickness="1" BorderBrush="#36383C" Padding="2">
+                            <StackPanel Orientation="Horizontal" Spacing="1">
+                                <Button x:Name="BtnFsNone" Style="{StaticResource StyleChipBtnStyle}" Tag="none" Click="ShapeFill_Click" ToolTipService.ToolTip="Ohne Füllung">
+                                    <Viewbox Width="17" Height="17"><Canvas Width="24" Height="24"><Rectangle Canvas.Left="5.5" Canvas.Top="5.5" Width="13" Height="13" Stroke="#ECECEC" StrokeThickness="1.9"/></Canvas></Viewbox>
+                                </Button>
+                                <Button x:Name="BtnFsHachure" Style="{StaticResource StyleChipBtnStyle}" Tag="hachure" Click="ShapeFill_Click" ToolTipService.ToolTip="Füllung Schraffur">
+                                    <Viewbox Width="17" Height="17"><Canvas Width="24" Height="24">
+                                        <Rectangle Canvas.Left="5.5" Canvas.Top="5.5" Width="13" Height="13" Stroke="#ECECEC" StrokeThickness="1.8"/>
+                                        <Path Data="M 5.5,11.5 L 11.5,5.5 M 5.5,17.5 L 17.5,5.5 M 11.5,18.5 L 18.5,11.5" Stroke="#ECECEC" StrokeThickness="1.3"/>
+                                    </Canvas></Viewbox>
+                                </Button>
+                                <Button x:Name="BtnFsCross" Style="{StaticResource StyleChipBtnStyle}" Tag="cross" Click="ShapeFill_Click" ToolTipService.ToolTip="Füllung Kreuzschraffur">
+                                    <Viewbox Width="17" Height="17"><Canvas Width="24" Height="24">
+                                        <Rectangle Canvas.Left="5.5" Canvas.Top="5.5" Width="13" Height="13" Stroke="#ECECEC" StrokeThickness="1.8"/>
+                                        <Path Data="M 5.5,11.5 L 11.5,5.5 M 5.5,17.5 L 17.5,5.5 M 11.5,18.5 L 18.5,11.5 M 5.5,12.5 L 11.5,18.5 M 5.5,6.5 L 17.5,18.5 M 11.5,5.5 L 18.5,12.5" Stroke="#ECECEC" StrokeThickness="1.3"/>
+                                    </Canvas></Viewbox>
+                                </Button>
+                                <Button x:Name="BtnFsSolid" Style="{StaticResource StyleChipBtnStyle}" Tag="solid" Click="ShapeFill_Click" ToolTipService.ToolTip="Füllung voll">
+                                    <Viewbox Width="17" Height="17"><Canvas Width="24" Height="24">
+                                        <Rectangle Tag="fill" Canvas.Left="5.5" Canvas.Top="5.5" Width="13" Height="13" Fill="#ECECEC" Opacity="0.35"/>
+                                        <Rectangle Canvas.Left="5.5" Canvas.Top="5.5" Width="13" Height="13" Stroke="#ECECEC" StrokeThickness="1.8"/>
+                                    </Canvas></Viewbox>
+                                </Button>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+        </Border>
+
+        <!-- 6. Anchored Popups Dismiss Backdrop + Host Canvas (ColorPicker, ToolTune, GraphSettings, CustomShapes) -->
+        <Grid x:Name="PopupDismissBackdrop"
+              Visibility="Collapsed"
+              Background="Transparent"
+              PointerPressed="PopupDismissBackdrop_PointerPressed"/>
+        <Canvas x:Name="AnchoredPopupCanvas"/>
+
+        <!-- 7. Explanation / Note Card Overlay Host (including Glance fullscreen backdrop) -->
+        <Grid x:Name="NoteCardHost" Visibility="Collapsed"/>
+
+        <!-- 8. Toggleable Live Performance HUD (defaults OFF for 1:1 clean NoteApp look) -->
+        <Border x:Name="PerfHudBorder"
+                Visibility="Collapsed"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Bottom"
+                Margin="0,0,14,14"
+                Padding="12,9"
+                CornerRadius="10"
+                BorderThickness="1"
+                Background="#D916181C"
+                BorderBrush="#3B3E47"
+                IsHitTestVisible="False">
+            <StackPanel Spacing="3" MinWidth="250">
+                <Grid>
+                    <TextBlock Text="WinUI 3 + Win2D (Single SwapChain)" FontSize="11.5" FontWeight="SemiBold" Foreground="#8CC4FF"/>
+                    <TextBlock x:Name="HudArch" Text="Arm64" FontSize="11" HorizontalAlignment="Right" Foreground="#9EA4B0"/>
+                </Grid>
+                <TextBlock x:Name="HudFps" Text="Status: Ruhe (0 Hz · 0 % GPU)" FontSize="12" FontFamily="Consolas" Foreground="#7CE38B"/>
+                <TextBlock x:Name="HudFrame" Text="Frame: 0.00 ms · P95: 0.00 ms" FontSize="11.5" FontFamily="Consolas" Foreground="#E6E9EF"/>
+                <TextBlock x:Name="HudLatency" Text="Stift-Latenz: -- ms" FontSize="11.5" FontFamily="Consolas" Foreground="#FFD479"/>
+                <TextBlock x:Name="HudRam" Text="RAM: -- MB (Heap: -- MB)" FontSize="11.5" FontFamily="Consolas" Foreground="#E6E9EF"/>
+                <TextBlock x:Name="HudScene" Text="Elemente: 0 · Punkte: 0 · Kacheln: 0" FontSize="11" FontFamily="Consolas" Foreground="#B4BAC6"/>
+                <TextBlock x:Name="HudMode" Text="Modus: Kachel-Cache · 100 % DPI" FontSize="10.5" Foreground="#8C93A0"/>
+            </StackPanel>
+        </Border>
+
+        <!-- 9. Editor Toast Pill -->
+        <Border x:Name="ToastBorder"
+                Visibility="Collapsed"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Bottom"
+                Margin="0,0,0,18"
+                Padding="14,7"
+                CornerRadius="18"
+                Background="#E61E2026"
+                BorderBrush="#454854"
+                BorderThickness="1"
+                IsHitTestVisible="False">
+            <TextBlock x:Name="TxtToast" FontSize="12.5" Foreground="White"/>
+        </Border>
+    </Grid>
+</UserControl>

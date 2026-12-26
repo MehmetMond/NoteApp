@@ -1,0 +1,334 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="NotizenWinUI.UI.Editor.TextEditorOverlay"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <Grid x:Name="RootOverlay"
+          Visibility="Collapsed"
+          SizeChanged="RootOverlay_SizeChanged">
+
+        <!-- Transparent click-outside backdrop that commits and closes without spawning a new box -->
+        <Border x:Name="Backdrop"
+                Background="Transparent"
+                PointerPressed="Backdrop_PointerPressed"/>
+
+        <Canvas x:Name="OverlayCanvas">
+            <!-- Inline transparent RichEditBox aligned 1:1 with canvas TextItem -->
+            <Grid x:Name="EditorFrame">
+                <Rectangle x:Name="OutlineRect"
+                           StrokeThickness="1.5"
+                           StrokeDashArray="3,2"
+                           Margin="-5"
+                           RadiusX="4"
+                           RadiusY="4"
+                           IsHitTestVisible="False"/>
+
+                <RichEditBox x:Name="EditorBox"
+                             AcceptsReturn="True"
+                             TextWrapping="Wrap"
+                             IsSpellCheckEnabled="False"
+                             BorderThickness="0"
+                             Padding="0"
+                             MinWidth="24"
+                             MinHeight="20"
+                             Background="Transparent"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                             PreviewKeyDown="EditorBox_PreviewKeyDown"
+                             TextChanged="EditorBox_TextChanged"
+                             SelectionChanged="EditorBox_SelectionChanged"
+                             Paste="EditorBox_Paste"
+                             SizeChanged="EditorBox_SizeChanged">
+                    <RichEditBox.Resources>
+                        <SolidColorBrush x:Key="TextControlBackground" Color="Transparent"/>
+                        <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent"/>
+                        <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent"/>
+                        <SolidColorBrush x:Key="TextControlBackgroundDisabled" Color="Transparent"/>
+                        <SolidColorBrush x:Key="TextControlBorderBrush" Color="Transparent"/>
+                        <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="Transparent"/>
+                        <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent"/>
+                        <SolidColorBrush x:Key="TextControlBorderBrushDisabled" Color="Transparent"/>
+                        <Thickness x:Key="TextControlBorderThemeThickness">0</Thickness>
+                        <Thickness x:Key="TextControlBorderThemeThicknessFocused">0</Thickness>
+                        <Thickness x:Key="TextControlThemePadding">0,0,0,0</Thickness>
+                    </RichEditBox.Resources>
+                </RichEditBox>
+            </Grid>
+
+            <!-- Right-edge width resize grip (#txGrip) -->
+            <Border x:Name="ResizeGrip"
+                    Width="10"
+                    MinHeight="16"
+                    CornerRadius="5"
+                    Opacity="0.55"
+                    ToolTipService.ToolTip="Breite ändern"
+                    PointerEntered="ResizeGrip_PointerEntered"
+                    PointerExited="Handle_PointerExited"
+                    PointerPressed="ResizeGrip_PointerPressed"
+                    PointerMoved="ResizeGrip_PointerMoved"
+                    PointerReleased="ResizeGrip_PointerReleased"
+                    PointerCanceled="ResizeGrip_PointerReleased"
+                    PointerCaptureLost="ResizeGrip_PointerReleased"/>
+
+            <!-- Bottom-right move triangle (#txMove) -->
+            <Grid x:Name="MoveHandle"
+                  Width="24"
+                  Height="24"
+                  Background="Transparent"
+                  ToolTipService.ToolTip="Text verschieben"
+                  PointerEntered="MoveHandle_PointerEntered"
+                  PointerExited="Handle_PointerExited"
+                  PointerPressed="MoveHandle_PointerPressed"
+                  PointerMoved="MoveHandle_PointerMoved"
+                  PointerReleased="MoveHandle_PointerReleased"
+                  PointerCanceled="MoveHandle_PointerReleased"
+                  PointerCaptureLost="MoveHandle_PointerReleased">
+                <Polygon x:Name="MoveTriangle"
+                         Points="15,2.5 15,15 2.5,15"
+                         Width="16"
+                         Height="16"
+                         HorizontalAlignment="Right"
+                         VerticalAlignment="Bottom"
+                         IsHitTestVisible="False"/>
+            </Grid>
+
+            <!-- Floating rich-text formatting toolbar (#txBar) -->
+            <Border x:Name="FormatBar"
+                    CornerRadius="12"
+                    BorderThickness="1"
+                    Padding="4"
+                    SizeChanged="FormatBar_SizeChanged">
+                <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                    <!-- Font family selector (6 NoteApp fonts) -->
+                    <ComboBox x:Name="FontCombo"
+                              Height="34"
+                              MinWidth="130"
+                              MaxWidth="156"
+                              FontSize="13.5"
+                              CornerRadius="8"
+                              Padding="8,4,8,4"
+                              ToolTipService.ToolTip="Schrift"
+                              SelectionChanged="FontCombo_SelectionChanged"/>
+
+                    <!-- Size stepper: A- / size / A+ -->
+                    <Button x:Name="BtnSizeMinus"
+                            MinWidth="34" Height="34"
+                            Padding="6,0"
+                            CornerRadius="8"
+                            BorderThickness="0"
+                            Background="Transparent"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Kleiner"
+                            Click="BtnSizeMinus_Click">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="A" FontSize="15"/>
+                            <TextBlock Text="−" FontSize="11" Margin="1,0,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+
+                    <TextBlock x:Name="TxtSizeValue"
+                               MinWidth="28"
+                               Text="20"
+                               FontSize="14"
+                               TextAlignment="Center"
+                               VerticalAlignment="Center"
+                               ToolTipService.ToolTip="Schriftgröße"/>
+
+                    <Button x:Name="BtnSizePlus"
+                            MinWidth="34" Height="34"
+                            Padding="6,0"
+                            CornerRadius="8"
+                            BorderThickness="0"
+                            Background="Transparent"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Größer"
+                            Click="BtnSizePlus_Click">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="A" FontSize="15"/>
+                            <TextBlock Text="+" FontSize="11" Margin="1,0,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+
+                    <Border x:Name="Sep1" Width="1" Height="22" Margin="3,4"/>
+
+                    <!-- Style buttons: Bold (F), Italic (K), Underline (U), Strikethrough (S) -->
+                    <Button x:Name="BtnBold"
+                            MinWidth="34" Height="34"
+                            Padding="6,0"
+                            CornerRadius="8"
+                            BorderThickness="1.5"
+                            BorderBrush="Transparent"
+                            Background="Transparent"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Fett (Strg + B)"
+                            Click="BtnBold_Click">
+                        <TextBlock Text="F" FontSize="15" FontWeight="Bold"/>
+                    </Button>
+
+                    <Button x:Name="BtnItalic"
+                            MinWidth="34" Height="34"
+                            Padding="6,0"
+                            CornerRadius="8"
+                            BorderThickness="1.5"
+                            BorderBrush="Transparent"
+                            Background="Transparent"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Kursiv (Strg + I)"
+                            Click="BtnItalic_Click">
+                        <TextBlock Text="K" FontSize="15" FontStyle="Italic"/>
+                    </Button>
+
+                    <Button x:Name="BtnUnderline"
+                            MinWidth="34" Height="34"
+                            Padding="6,0"
+                            CornerRadius="8"
+                            BorderThickness="1.5"
+                            BorderBrush="Transparent"
+                            Background="Transparent"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Unterstrichen (Strg + U)"
+                            Click="BtnUnderline_Click">
+                        <TextBlock Text="U" FontSize="15" TextDecorations="Underline"/>
+                    </Button>
+
+                    <Button x:Name="BtnStrike"
+                            MinWidth="34" Height="34"
+                            Padding="6,0"
+                            CornerRadius="8"
+                            BorderThickness="1.5"
+                            BorderBrush="Transparent"
+                            Background="Transparent"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Durchgestrichen"
+                            Click="BtnStrike_Click">
+                        <TextBlock Text="S" FontSize="15" TextDecorations="Strikethrough"/>
+                    </Button>
+
+                    <Border x:Name="Sep2" Width="1" Height="22" Margin="3,4"/>
+
+                    <!-- Color swatches (populated from AppPalette.Palette) -->
+                    <StackPanel x:Name="ColorsPanel"
+                                Orientation="Horizontal"
+                                Spacing="4"
+                                Padding="2,0"
+                                VerticalAlignment="Center"/>
+
+                    <Border x:Name="Sep3" Width="1" Height="22" Margin="3,4"/>
+
+                    <!-- Alignment buttons: Left, Center, Right -->
+                    <Button x:Name="BtnAlignLeft"
+                            MinWidth="34" Height="34"
+                            Padding="6,0"
+                            CornerRadius="8"
+                            BorderThickness="1.5"
+                            BorderBrush="Transparent"
+                            Background="Transparent"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Linksbündig"
+                            Click="BtnAlignLeft_Click">
+                        <Viewbox Width="18" Height="18">
+                            <Canvas Width="24" Height="24">
+                                <Path Stroke="{Binding Foreground, ElementName=BtnAlignLeft}"
+                                      StrokeThickness="1.9"
+                                      StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round"
+                                      Data="M 4 6 H 20 M 4 10 H 14 M 4 14 H 20 M 4 18 H 14"/>
+                            </Canvas>
+                        </Viewbox>
+                    </Button>
+
+                    <Button x:Name="BtnAlignCenter"
+                            MinWidth="34" Height="34"
+                            Padding="6,0"
+                            CornerRadius="8"
+                            BorderThickness="1.5"
+                            BorderBrush="Transparent"
+                            Background="Transparent"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Zentriert"
+                            Click="BtnAlignCenter_Click">
+                        <Viewbox Width="18" Height="18">
+                            <Canvas Width="24" Height="24">
+                                <Path Stroke="{Binding Foreground, ElementName=BtnAlignCenter}"
+                                      StrokeThickness="1.9"
+                                      StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round"
+                                      Data="M 4 6 H 20 M 7 10 H 17 M 4 14 H 20 M 7 18 H 17"/>
+                            </Canvas>
+                        </Viewbox>
+                    </Button>
+
+                    <Button x:Name="BtnAlignRight"
+                            MinWidth="34" Height="34"
+                            Padding="6,0"
+                            CornerRadius="8"
+                            BorderThickness="1.5"
+                            BorderBrush="Transparent"
+                            Background="Transparent"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Rechtsbündig"
+                            Click="BtnAlignRight_Click">
+                        <Viewbox Width="18" Height="18">
+                            <Canvas Width="24" Height="24">
+                                <Path Stroke="{Binding Foreground, ElementName=BtnAlignRight}"
+                                      StrokeThickness="1.9"
+                                      StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round"
+                                      Data="M 4 6 H 20 M 10 10 H 20 M 4 14 H 20 M 10 18 H 20"/>
+                            </Canvas>
+                        </Viewbox>
+                    </Button>
+
+                    <Border x:Name="Sep4" Width="1" Height="22" Margin="3,4"/>
+
+                    <!-- Delete & Done buttons -->
+                    <Button x:Name="BtnDelete"
+                            MinWidth="34" Height="34"
+                            Padding="6,0"
+                            CornerRadius="8"
+                            BorderThickness="0"
+                            Background="Transparent"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Text löschen"
+                            PointerEntered="BtnDelete_PointerEntered"
+                            PointerExited="BtnDelete_PointerExited"
+                            Click="BtnDelete_Click">
+                        <Viewbox Width="18" Height="18">
+                            <Canvas Width="24" Height="24">
+                                <Path x:Name="TrashPath"
+                                      Stroke="{Binding Foreground, ElementName=BtnDelete}"
+                                      StrokeThickness="1.8"
+                                      StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round"
+                                      StrokeLineJoin="Round"
+                                      Data="M 4 7 H 20 M 10 11 V 17 M 14 11 V 17 M 6 7 L 7 20 H 17 L 18 7 M 9 7 V 4 H 15 V 7"/>
+                            </Canvas>
+                        </Viewbox>
+                    </Button>
+
+                    <Button x:Name="BtnDone"
+                            MinWidth="34" Height="34"
+                            Padding="6,0"
+                            CornerRadius="8"
+                            BorderThickness="0"
+                            Background="Transparent"
+                            AllowFocusOnInteraction="False"
+                            ToolTipService.ToolTip="Fertig (Esc)"
+                            Click="BtnDone_Click">
+                        <Viewbox Width="18" Height="18">
+                            <Canvas Width="24" Height="24">
+                                <Path Stroke="{Binding Foreground, ElementName=BtnDone}"
+                                      StrokeThickness="2.0"
+                                      StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round"
+                                      StrokeLineJoin="Round"
+                                      Data="M 5 12.5 L 9.5 17 L 19 7.5"/>
+                            </Canvas>
+                        </Viewbox>
+                    </Button>
+                </StackPanel>
+            </Border>
+        </Canvas>
+    </Grid>
+</UserControl>

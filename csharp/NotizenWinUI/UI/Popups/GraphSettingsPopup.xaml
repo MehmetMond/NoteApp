@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="NotizenWinUI.UI.Popups.GraphSettingsPopup"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:canvas="using:Microsoft.Graphics.Canvas.UI.Xaml">
+
+    <Border x:Name="RootBorder"
+            Width="300"
+            CornerRadius="14"
+            BorderThickness="1"
+            Padding="16,12,16,14">
+        <ScrollViewer VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      MaxHeight="540">
+            <StackPanel Spacing="0">
+                <!-- Title -->
+                <TextBlock x:Name="TxtTitle"
+                           Text="Koordinatensystem"
+                           FontSize="15"
+                           FontWeight="SemiBold"/>
+
+                <!-- Tick spacing -->
+                <Grid Margin="0,12,0,0">
+                    <TextBlock x:Name="TxtStepLabel" Text="Abstand der Teilstriche" FontSize="13.5" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="TxtStepVal" Text="1 Kästchen" FontSize="15" FontWeight="SemiBold"
+                               HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                </Grid>
+                <Grid x:Name="StepsGrid" ColumnSpacing="6" Margin="0,8,0,2"/>
+
+                <!-- Axis labels -->
+                <TextBlock x:Name="TxtAxisHeader"
+                           Text="Beschriftung der Achsen"
+                           FontSize="13.5"
+                           Margin="0,12,0,8"/>
+
+                <StackPanel Spacing="6">
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="56"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="LblX" Grid.Column="0" Text="x-Achse" FontSize="13" VerticalAlignment="Center"/>
+                        <TextBox x:Name="TxtLx" Grid.Column="1" MaxLength="16" FontSize="14.5"
+                                 IsSpellCheckEnabled="False" TextChanged="TxtLabel_TextChanged"/>
+                    </Grid>
+
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="56"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="LblY" Grid.Column="0" Text="y-Achse" FontSize="13" VerticalAlignment="Center"/>
+                        <TextBox x:Name="TxtLy" Grid.Column="1" MaxLength="16" FontSize="14.5"
+                                 IsSpellCheckEnabled="False" TextChanged="TxtLabel_TextChanged"/>
+                    </Grid>
+
+                    <Grid x:Name="RowLz" ColumnSpacing="10" Visibility="Collapsed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="56"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="LblZ" Grid.Column="0" Text="z-Achse" FontSize="13" VerticalAlignment="Center"/>
+                        <TextBox x:Name="TxtLz" Grid.Column="1" MaxLength="16" FontSize="14.5"
+                                 IsSpellCheckEnabled="False" TextChanged="TxtLabel_TextChanged"/>
+                    </Grid>
+                </StackPanel>
+
+                <!-- Quick 2D label pair presets (x·y, t·s, t·v, x·f(x)) -->
+                <Grid x:Name="PairsGrid" ColumnSpacing="6" Margin="0,8,0,2"/>
+
+                <!-- Live Win2D graph preview -->
+                <Border x:Name="PreviewBorder"
+                        Height="124"
+                        CornerRadius="10"
+                        BorderThickness="1"
+                        Margin="0,10,0,0">
+                    <canvas:CanvasControl x:Name="GraphPreviewCanvas" Draw="GraphPreviewCanvas_Draw"/>
+                </Border>
+
+                <!-- Contextual hint -->
+                <TextBlock x:Name="TxtHint"
+                           FontSize="12"
+                           TextWrapping="Wrap"
+                           Margin="0,8,0,0"/>
+            </StackPanel>
+        </ScrollViewer>
+    </Border>
+</UserControl>

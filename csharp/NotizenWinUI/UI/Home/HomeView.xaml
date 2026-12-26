@@ -1,0 +1,254 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="NotizenWinUI.UI.Home.HomeView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:NotizenWinUI.UI.Home">
+
+    <Grid x:Name="RootGrid">
+        <!-- Subtle top vertical color wash when inside a book (matches #home.inbook) -->
+        <Border x:Name="BookTintOverlay"
+                VerticalAlignment="Top"
+                Height="300"
+                Visibility="Collapsed"
+                IsHitTestVisible="False" />
+
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- Top Header Bar -->
+            <Grid x:Name="HeaderGrid"
+                  Grid.Row="0"
+                  Padding="36,22,36,12"
+                  ColumnSpacing="16"
+                  RowSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!-- Left Header: Shelf Mode -->
+                <StackPanel x:Name="ShelfHeaderPanel"
+                            Grid.Column="0"
+                            VerticalAlignment="Center">
+                    <TextBlock x:Name="ShelfTitleText"
+                               Text="Meine Bücher"
+                               FontSize="30"
+                               FontWeight="SemiBold"
+                               CharacterSpacing="-15"
+                               TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="ShelfSubtitleText"
+                               FontSize="13.5"
+                               Margin="0,3,0,0"
+                               TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+
+                <!-- Left Header: Inside-Book Mode -->
+                <Grid x:Name="BookHeaderPanel"
+                      Grid.Column="0"
+                      VerticalAlignment="Center"
+                      ColumnSpacing="14"
+                      Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Back to Shelf Button -->
+                    <Button x:Name="BackToShelfButton"
+                            Grid.Column="0"
+                            Width="42"
+                            Height="42"
+                            Padding="0"
+                            CornerRadius="21"
+                            BorderThickness="1"
+                            VerticalAlignment="Center"
+                            ToolTipService.ToolTip="Zurück zu den Büchern"
+                            Click="BackToShelfButton_Click">
+                        <FontIcon x:Name="BackToShelfIcon" Glyph="&#xE72B;" FontSize="16" />
+                    </Button>
+
+                    <!-- Mini Book Cover Badge -->
+                    <local:BookCoverControl x:Name="HeaderMiniCover"
+                                            Grid.Column="1"
+                                            Width="36"
+                                            Height="48"
+                                            VerticalAlignment="Center"
+                                            IsMini="True"
+                                            EnforceAspectRatio="False"
+                                            ShowPageCountBadge="False"
+                                            IsInteractive="False" />
+
+                    <!-- Book Title + ⋯ Menu + Subtitle -->
+                    <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                        <Grid ColumnSpacing="4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="BookTitleText"
+                                       Grid.Column="0"
+                                       FontSize="30"
+                                       FontWeight="SemiBold"
+                                       CharacterSpacing="-15"
+                                       MaxWidth="460"
+                                       TextTrimming="CharacterEllipsis"
+                                       VerticalAlignment="Center" />
+                            <Button x:Name="BookHeaderMenuButton"
+                                    Grid.Column="1"
+                                    Width="40"
+                                    Height="40"
+                                    Padding="0"
+                                    CornerRadius="20"
+                                    BorderThickness="0"
+                                    VerticalAlignment="Center"
+                                    ToolTipService.ToolTip="Buch bearbeiten"
+                                    Click="BookHeaderMenuButton_Click">
+                                <FontIcon x:Name="BookHeaderMenuIcon" Glyph="&#xE712;" FontSize="17" />
+                            </Button>
+                        </Grid>
+                        <TextBlock x:Name="BookSubtitleText"
+                                   FontSize="13.5"
+                                   Margin="0,2,0,0"
+                                   TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- Right Action Bar -->
+                <StackPanel x:Name="HeaderActionsPanel"
+                            Grid.Column="1"
+                            Orientation="Horizontal"
+                            Spacing="10"
+                            VerticalAlignment="Center">
+
+                    <!-- Segmented Utility Actions: Darkmode | Sichern | Wiederherstellen -->
+                    <Border x:Name="ActionSegmentBorder"
+                            CornerRadius="12"
+                            BorderThickness="1">
+                        <StackPanel Orientation="Horizontal">
+                            <Button x:Name="DarkModeButton"
+                                    MinHeight="42"
+                                    Padding="14,8"
+                                    CornerRadius="11,0,0,11"
+                                    BorderThickness="0"
+                                    ToolTipService.ToolTip="Hell / Dunkel umschalten"
+                                    Click="DarkModeButton_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon x:Name="DarkModeIcon" Glyph="&#xE708;" FontSize="16" />
+                                    <TextBlock x:Name="DarkModeLabel"
+                                               Text="Darkmode"
+                                               FontSize="14"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Border x:Name="ActionDivider1" Width="1" VerticalAlignment="Stretch" />
+
+                            <Button x:Name="BackupButton"
+                                    MinHeight="42"
+                                    Padding="14,8"
+                                    CornerRadius="0"
+                                    BorderThickness="0"
+                                    ToolTipService.ToolTip="Alle Bücher und Seiten als .notizen-Datei sichern"
+                                    Click="BackupButton_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon x:Name="BackupIcon" Glyph="&#xE896;" FontSize="16" />
+                                    <TextBlock x:Name="BackupLabel"
+                                               Text="Sichern"
+                                               FontSize="14"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Border x:Name="ActionDivider2" Width="1" VerticalAlignment="Stretch" />
+
+                            <Button x:Name="RestoreButton"
+                                    MinHeight="42"
+                                    Padding="14,8"
+                                    CornerRadius="0,11,11,0"
+                                    BorderThickness="0"
+                                    ToolTipService.ToolTip="Gesicherte Bücher und Seiten (.notizen) wiederherstellen"
+                                    Click="RestoreButton_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon x:Name="RestoreIcon" Glyph="&#xE898;" FontSize="16" />
+                                    <TextBlock x:Name="RestoreLabel"
+                                               Text="Wiederherstellen"
+                                               FontSize="14"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Primary CTA: Neues Buch (Shelf Mode) -->
+                    <Button x:Name="NewBookButton"
+                            MinHeight="42"
+                            Padding="16,9"
+                            CornerRadius="12"
+                            BorderThickness="0"
+                            Click="NewBookButton_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE710;" FontSize="15" Foreground="White" />
+                            <TextBlock Text="Neues Buch"
+                                       FontSize="14.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="White"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+
+                    <!-- Primary CTA: Neue Seite (Book Mode) -->
+                    <Button x:Name="NewPageButton"
+                            MinHeight="42"
+                            Padding="16,9"
+                            CornerRadius="12"
+                            BorderThickness="0"
+                            Visibility="Collapsed"
+                            Click="NewPageButton_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE710;" FontSize="15" Foreground="White" />
+                            <TextBlock Text="Neue Seite"
+                                       FontSize="14.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="White"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <!-- Scrollable Shelf / Inside-Book Grid -->
+            <ScrollViewer x:Name="MainScrollViewer"
+                          Grid.Row="1"
+                          VerticalScrollMode="Auto"
+                          VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollMode="Disabled"
+                          HorizontalScrollBarVisibility="Disabled">
+                <Grid x:Name="ScrollContentHost">
+                    <!-- Empty state illustration & CTA -->
+                    <Grid x:Name="EmptyStateHost"
+                          Visibility="Collapsed"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Top"
+                          Margin="24,60,24,48" />
+
+                    <!-- Responsive grid of book covers or page cards -->
+                    <local:ResponsiveGridPanel x:Name="ContentGrid"
+                                               MinColumnWidth="178"
+                                               ColumnSpacing="36"
+                                               RowSpacing="40"
+                                               Margin="36,24,36,56" />
+                </Grid>
+            </ScrollViewer>
+        </Grid>
+
+        <!-- Full-bleed overlay for 3D Book Open / Close transitions (intercepts input while active) -->
+        <Canvas x:Name="FxOverlayCanvas"
+                Visibility="Collapsed"
+                Background="Transparent" />
+    </Grid>
+</UserControl>

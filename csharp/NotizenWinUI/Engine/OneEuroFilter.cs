@@ -4,17 +4,29 @@ using NotizenWinUI.Models;
 namespace NotizenWinUI.Engine;
 
 /// <summary>
-/// Adaptive 1€ smoothing filter matching NoteApp's handwriting filter in app.js.
+/// Computed 1€ filter parameters for a given normalized smoothing level (<c>[0..1]</c>).
+/// Matches <c>smoothParams(s)</c> in <c>app.js</c>.
+/// </summary>
+public readonly record struct SmoothParameters(
+    float MinCutoffHz,
+    float Beta,
+    float DerivativeCutoffHz,
+    float SecondStageWeight);
+
+/// <summary>
+/// Adaptive 1€ handwriting smoothing filter matching NoteApp v1.6.4 (<c>app.js</c> lines 2924–2980).
 /// Operates in screen DIPs and event timestamps so smoothing feels identical across zoom levels
 /// and stylus polling rates. Above 50% smoothing, blends in a cascaded second low-pass stage.
 /// </summary>
 public sealed class OneEuroStrokeFilter
 {
-    private const float MinScreenStepDip = 0.8f;
-    private const float CatchUpThresholdDip = 0.5f;
-    private const int CatchUpMaxSteps = 400;
-    private const double CatchUpStepMs = 4.0;
-    private const float StraightSnapAngleDeg = 4.0f;
+    public const float MinScreenStepDip = 0.8f;
+    public const float CatchUpThresholdDip = 0.5f;
+    public const int CatchUpMaxSteps = 400;
+    public const double CatchUpStepMs = 4.0;
+    public const float StraightSnapAngleDeg = 4.0f;
+    public const float TapMaxMoveDip = 6.0f;
+    public const float TapMaxLengthDip = 12.0f;
 
     private readonly Func<float, float, Vector2> _screenToWorld;
     private readonly bool _enabled;
@@ -37,12 +49,17 @@ public sealed class OneEuroStrokeFilter
     private float _gp;
 
     private Vector2 _lastPushedScreen;
+    private bool _hasRawSample;
 
     public List<StrokePoint> Points { get; }
     public Vector2 StartScreen { get; }
     public Vector2 LastRawScreen { get; private set; }
+    public Vector2 FilteredScreen => new(_gx, _gy);
     public float LastPressure { get; private set; }
+    public float FilteredPressure => _gp;
     public double LastTimeMs { get; private set; }
+    public bool HasRawSample => _hasRawSample;
+    public bool IsSmoothingEnabled => _enabled;
 
     public OneEuroStrokeFilter(
         float smooth,
@@ -56,24 +73,12 @@ public sealed class OneEuroStrokeFilter
 
         if (smooth > 0f)
         {
+            SmoothParameters p = ComputeSmoothParameters(smooth);
             _enabled = true;
-            if (smooth <= 0.5f)
-            {
-                float t = smooth / 0.5f;
-                _fmin = LogLerp(120f, 17.3f, t);
-                _beta = LogLerp(0.08f, 0.0475f, t);
-                _dcut = 8f;
-                _w2 = 0f;
-            }
-            else
-            {
-                float clamped = MathF.Min(smooth, 1f);
-                float t = MathF.Sqrt((clamped - 0.5f) / 0.5f);
-                _fmin = LogLerp(17.3f, 1.5f, t);
-                _beta = LogLerp(0.0475f, 0.005f, t);
-                _dcut = LogLerp(8f, 0.5f, t);
-                _w2 = t;
-            }
+            _fmin = p.MinCutoffHz;
+            _beta = p.Beta;
+            _dcut = p.DerivativeCutoffHz;
+            _w2 = p.SecondStageWeight;
         }
         else
         {
@@ -104,6 +109,27 @@ public sealed class OneEuroStrokeFilter
         };
     }
 
+    public static SmoothParameters ComputeSmoothParameters(float smooth)
+    {
+        float clamped = Math.Clamp(smooth, 0f, 1f);
+        if (clamped <= 0.5f)
+        {
+            float t = clamped / 0.5f;
+            return new SmoothParameters(
+                LogLerp(120f, 17.3f, t),
+                LogLerp(0.08f, 0.0475f, t),
+                8f,
+                0f);
+        }
+
+        float t2 = MathF.Sqrt((clamped - 0.5f) / 0.5f);
+        return new SmoothParameters(
+            LogLerp(17.3f, 1.5f, t2),
+            LogLerp(0.0475f, 0.005f, t2),
+            LogLerp(8f, 0.5f, t2),
+            t2);
+    }
+
     public static float LogLerp(float a, float b, float t)
         => a * MathF.Pow(b / a, t);
 
@@ -112,6 +138,7 @@ public sealed class OneEuroStrokeFilter
 
     public bool AddSample(float sx, float sy, float pressure, double timeMs)
     {
+        _hasRawSample = true;
         LastRawScreen = new Vector2(sx, sy);
         LastPressure = pressure;
         LastTimeMs = timeMs;
@@ -120,9 +147,13 @@ public sealed class OneEuroStrokeFilter
         return PushFiltered();
     }
 
+    /// <summary>
+    /// Advances the filter at pointer-up so the finished stroke catches up to the lift position
+    /// even at high smoothing levels (<c>catchUp</c> in <c>app.js</c>).
+    /// </summary>
     public void CatchUp()
     {
-        if (!_enabled)
+        if (!_hasRawSample)
         {
             return;
         }
@@ -147,10 +178,14 @@ public sealed class OneEuroStrokeFilter
         }
     }
 
+    /// <summary>
+    /// Returns a 2-point straight stroke from the initial press to the latest raw pointer position,
+    /// snapping within 4° of horizontal or vertical (<c>straightPts</c> in <c>app.js</c>).
+    /// </summary>
     public List<StrokePoint> MakeStraightPoints()
     {
         Vector2 p0 = _screenToWorld(StartScreen.X, StartScreen.Y);
-        Vector2 p1 = _screenToWorld(LastRawScreen.X, LastRawScreen.Y);
+        Vector2 p1 = _hasRawSample ? _screenToWorld(LastRawScreen.X, LastRawScreen.Y) : p0;
 
         float dx = p1.X - p0.X;
         float dy = p1.Y - p0.Y;
@@ -177,6 +212,16 @@ public sealed class OneEuroStrokeFilter
         };
     }
 
+    /// <summary>
+    /// Returns true if the gesture stayed within a small tap radius and short screen path length
+    /// (<c>tapTiny</c> in <c>app.js</c>).
+    /// </summary>
+    public bool IsTapTiny(float zoom)
+    {
+        float move = Vector2.Distance(LastRawScreen, StartScreen);
+        return move < TapMaxMoveDip && ComputePathLength(Points) * zoom < TapMaxLengthDip;
+    }
+
     public static float ComputePathLength(IReadOnlyList<StrokePoint> pts)
     {
         if (pts == null || pts.Count < 2)
@@ -193,6 +238,93 @@ public sealed class OneEuroStrokeFilter
         }
 
         return total;
+    }
+
+    /// <summary>
+    /// Computes the preview stroke width in DIPs shown inside the Tune menu
+    /// (<c>drawSizePreview</c> in <c>app.js</c>).
+    /// </summary>
+    public static float ComputePreviewStrokeWidth(float worldWidth, float zoom, float previewHeightDip)
+        => Math.Clamp(worldWidth * zoom, 1f, MathF.Max(1f, previewHeightDip * 0.6f));
+
+    /// <summary>
+    /// Generates the cursive four-loop <c>ℓℓℓℓ</c> sample waveform run through <see cref="OneEuroStrokeFilter"/>
+    /// for the Tune menu smoothing/width preview, matching <c>drawSizePreview</c> in <c>app.js</c> lines 3668–3691.
+    /// When <paramref name="straightLine"/> is true (Tape or Straight Highlighter), returns a centered horizontal line.
+    /// </summary>
+    public static List<StrokePoint> GeneratePreviewWaveform(
+        float smooth,
+        float previewWidthDip,
+        float previewHeightDip,
+        float previewStrokeWidthDip,
+        bool straightLine = false)
+    {
+        float w = previewWidthDip > 0f ? previewWidthDip : 248f;
+        float h = previewHeightDip > 0f ? previewHeightDip : 84f;
+        float sw = Math.Clamp(previewStrokeWidthDip, 1f, MathF.Max(1f, h * 0.6f));
+        float m = MathF.Max(12f, sw * 0.5f + 6f);
+
+        if (straightLine)
+        {
+            return new List<StrokePoint>(2)
+            {
+                new StrokePoint(m, h * 0.5f, 0.5f),
+                new StrokePoint(MathF.Max(m + 1f, w - m), h * 0.5f, 0.5f)
+            };
+        }
+
+        float amp = MathF.Max(3f, (h * 0.5f - m) * 0.75f);
+        const int steps = 240;
+        const int loops = 4;
+        float spanX = w - 2f * m - 24f;
+        float adv = spanX / loops;
+
+        // Exact Park-Miller LCG matching app.js: seed = seed * 16807 % 2147483647
+        long seed = 7L;
+        float NextNoise()
+        {
+            seed = (seed * 16807L) % 2147483647L;
+            return (float)(seed / 2147483647.0 - 0.5);
+        }
+
+        static Vector2 Identity(float x, float y) => new(x, y);
+
+        OneEuroStrokeFilter? filter = null;
+        double t = 0.0;
+
+        for (int i = 0; i <= steps; i++)
+        {
+            float u = (float)i / steps;
+            float ph = 2f * MathF.PI * loops * u;
+            float x = m + 12f + u * spanX - adv * 0.32f * MathF.Sin(ph);
+            float y = h * 0.5f - amp * 0.95f * MathF.Cos(ph) * (0.75f + 0.25f * MathF.Sin(u * MathF.PI));
+            float p = 0.45f + 0.2f * MathF.Sin(u * MathF.PI) + 0.08f * MathF.Sin(ph);
+            float jx = 0.45f * NextNoise();
+            float jy = 0.45f * NextNoise();
+
+            t += 4.0 * (1.0 + 0.35 * Math.Abs(Math.Sin(ph)));
+
+            if (filter == null)
+            {
+                filter = new OneEuroStrokeFilter(smooth, x + jx, y + jy, p, 0.0, Identity);
+                filter._hasRawSample = true;
+                filter.LastRawScreen = new Vector2(x + jx, y + jy);
+                filter.LastPressure = p;
+                filter.LastTimeMs = t;
+            }
+            else
+            {
+                filter.AddSample(x + jx, y + jy, p, t);
+            }
+        }
+
+        if (filter == null)
+        {
+            return new List<StrokePoint>();
+        }
+
+        filter.CatchUp();
+        return filter.Points;
     }
 
     private void FilterStep(float sx, float sy, float pressure, double timeMs)

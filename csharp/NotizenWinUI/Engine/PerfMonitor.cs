@@ -179,6 +179,13 @@ public sealed class PerfMonitor
             _ => doc.RenderMode.ToString()
         };
 
+        int strokeCount = 0;
+        for (int i = 0; i < doc.Items.Count; i++)
+        {
+            if (doc.Items[i] is StrokeItem)
+                strokeCount++;
+        }
+
         return new PerfSnapshot(
             ActiveFps: activeFps,
             IsIdle: isIdle,
@@ -188,7 +195,7 @@ public sealed class PerfMonitor
             LastPenLatencyMs: lastPenLatencyMs,
             WorkingSetMb: workingSetMb,
             ManagedHeapMb: managedHeapMb,
-            StrokeCount: doc.Strokes.Count,
+            StrokeCount: strokeCount,
             PointCount: doc.TotalPoints,
             GpuTileCount: gpuTileCount,
             PdfBitmapCount: pdfBitmapCount,
