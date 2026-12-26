@@ -4,3 +4,6 @@ electron/node_modules/
 electron/dist/
 node_modules/
 __pycache__/
+csharp/**/bin/
+csharp/**/obj/
+csharp/dist/

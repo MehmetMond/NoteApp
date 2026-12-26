@@ -1,0 +1,61 @@
+name: Build NotizenWinUI (C# Testversion)
+
+on:
+  push:
+    branches:
+      - experiment/csharp-winui
+    paths:
+      - 'csharp/**'
+      - '.github/workflows/build-csharp-test.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-arm64
+            platform: ARM64
+          - rid: win-x64
+            platform: x64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore NuGet packages
+        run: dotnet restore csharp/NotizenWinUI/NotizenWinUI.csproj
+
+      - name: Publish self-contained (${{ matrix.rid }})
+        run: >
+          dotnet publish csharp/NotizenWinUI/NotizenWinUI.csproj
+          -c Release
+          -r ${{ matrix.rid }}
+          -p:Platform=${{ matrix.platform }}
+          --self-contained true
+          --no-restore
+
+      - name: Package portable ZIP (${{ matrix.rid }})
+        shell: pwsh
+        run: |
+          $pub = "csharp/NotizenWinUI/bin/${{ matrix.platform }}/Release/net8.0-windows10.0.19041.0/${{ matrix.rid }}/publish"
+          $zip = "NotizenWinUI-${{ matrix.rid }}.zip"
+          Compress-Archive -Path "$pub\*" -DestinationPath $zip -Force
+          Get-Item $zip | Select-Object Name, @{N='SizeMB';E={[math]::Round($_.Length/1MB,1)}}
+
+      - name: Upload Artifact (${{ matrix.rid }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: NotizenWinUI-${{ matrix.rid }}
+          path: NotizenWinUI-${{ matrix.rid }}.zip
+          retention-days: 30
