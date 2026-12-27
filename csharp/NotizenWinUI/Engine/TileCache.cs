@@ -23,9 +23,10 @@ namespace NotizenWinUI.Engine;
 public sealed class TileCache : IDisposable
 {
     public const int TileSizePx = 512;
-    public const int MaxTiles = 120;
+    public const int MaxTiles = 160;
     public const int DefaultCommitStaleBudget = 16;
     public const int InitialOpenTileBudget = 16;
+    public const double DefaultFrameRasterBudgetMs = 6.0;
 
     private const int MaxPoolSize = 40;
     private const int MaxVisibleTileSlots = 400;
@@ -269,6 +270,8 @@ public sealed class TileCache : IDisposable
     /// <summary>
     /// Renders the committed scene using the 512×512 GPU tile cache, falling back seamlessly to
     /// <paramref name="overview"/> and <see cref="FallbackLevel"/> beneath uncovered tiles.
+    /// Pass <paramref name="maxNewTilesPerFrame"/> = <c>0</c> (with <paramref name="commitStaleBudget"/> = <c>null</c> or <c>0</c>)
+    /// during active pinch-zoom to guarantee 0 tile rasterization and &lt; 1 ms 120Hz frame times.
     /// </summary>
     public void DrawScene(
         CanvasDrawingSession ds,
@@ -283,7 +286,8 @@ public sealed class TileCache : IDisposable
         int maxNewTilesPerFrame,
         out bool hasPendingTiles,
         IReadOnlySet<string>? hiddenItemIds = null,
-        int? commitStaleBudget = null)
+        int? commitStaleBudget = null,
+        double maxRasterizeMs = DefaultFrameRasterBudgetMs)
     {
         hasPendingTiles = false;
         if (_disposed || viewportWidthDip <= 0f || viewportHeightDip <= 0f)
@@ -311,6 +315,27 @@ public sealed class TileCache : IDisposable
         long slotCount = (long)(i1 - i0 + 1) * (j1 - j0 + 1);
         if (slotCount <= 0 || slotCount > MaxVisibleTileSlots)
         {
+            // During active pinch-zoom (maxNewTilesPerFrame == 0) with a valid overview, avoid expensive direct-vector fallback
+            if (maxNewTilesPerFrame <= 0 && overview != null && overview.CanDrawFor(doc))
+            {
+                var prevXf = ds.Transform;
+                try
+                {
+                    ds.Transform = Matrix3x2.Identity;
+                    bg.DrawBackground(
+                        ds, creator, doc.Paper, doc.DarkMode,
+                        doc.View.Zoom, doc.View.Tx, doc.View.Ty,
+                        viewportWidthDip, viewportHeightDip);
+                    overview.Draw(ds, doc, viewportWidthDip, viewportHeightDip);
+                }
+                finally
+                {
+                    ds.Transform = prevXf;
+                }
+                hasPendingTiles = true;
+                return;
+            }
+
             DrawDirectVector(
                 ds, creator, doc, bg, images,
                 viewportWidthDip, viewportHeightDip, dpi,
@@ -319,68 +344,96 @@ public sealed class TileCache : IDisposable
             return;
         }
 
-        // Collect missing current-level tiles prioritized by stale first, then closest to viewport center
-        float ci = (visibleWorld.Left + visibleWorld.Right) * 0.5f / tileWorldSize - 0.5f;
-        float cj = (visibleWorld.Top + visibleWorld.Bottom) * 0.5f / tileWorldSize - 0.5f;
-
-        _missingBuffer.Clear();
-        int haveFresh = 0;
-        for (int j = j0; j <= j1; j++)
-        {
-            for (int i = i0; i <= i1; i++)
-            {
-                var key = new TileKey(level, i, j);
-                if (!_tiles.ContainsKey(key))
-                {
-                    float dx = i - ci;
-                    float dy = j - cj;
-                    bool isStale = _stale.ContainsKey(key);
-                    _missingBuffer.Add(new MissingTile(i, j, isStale, dx * dx + dy * dy));
-                }
-                else
-                {
-                    haveFresh++;
-                }
-            }
-        }
-
+        // Strict zero-raster fast path (e.g. mid-pinch zoom): skip sorting and RenderTile completely!
+        bool allowAnyRaster = maxNewTilesPerFrame > 0 || (commitStaleBudget.HasValue && commitStaleBudget.Value > 0);
+        int missingCount = 0;
         int renderedCount = 0;
-        if (_missingBuffer.Count > 0)
+
+        if (!allowAnyRaster)
         {
-            _missingBuffer.Sort(CompareMissingTiles);
-
-            // Compute separate budgets: stale tiles get generous commit budget so strokes commit atomically
-            int staleBudget = Math.Max(maxNewTilesPerFrame, commitStaleBudget ?? DefaultCommitStaleBudget);
-            bool isInitialOpen = haveFresh == 0 && !FallbackLevel.HasValue && (overview == null || !overview.CanDrawFor(doc));
-            int freshBudget = isInitialOpen
-                ? Math.Max(maxNewTilesPerFrame, InitialOpenTileBudget)
-                : Math.Max(0, maxNewTilesPerFrame);
-
-            int staleDone = 0;
-            int freshDone = 0;
-            List<CanvasItem>? cachedPaintOrder = null;
-
-            for (int n = 0; n < _missingBuffer.Count; n++)
+            for (int j = j0; j <= j1; j++)
             {
-                MissingTile m = _missingBuffer[n];
-                if (m.IsStale)
+                for (int i = i0; i <= i1; i++)
                 {
-                    if (staleDone >= staleBudget) continue;
-                    staleDone++;
+                    if (!_tiles.ContainsKey(new TileKey(level, i, j)))
+                        missingCount++;
                 }
-                else
-                {
-                    if (freshDone >= freshBudget) continue;
-                    freshDone++;
-                }
+            }
+        }
+        else
+        {
+            // Collect missing current-level tiles prioritized by stale first, then closest to viewport center
+            float ci = (visibleWorld.Left + visibleWorld.Right) * 0.5f / tileWorldSize - 0.5f;
+            float cj = (visibleWorld.Top + visibleWorld.Bottom) * 0.5f / tileWorldSize - 0.5f;
 
-                cachedPaintOrder ??= TapeEngine.GetPaintOrder(doc.Items);
-                RenderTile(creator, doc, cachedPaintOrder, bg, images, level, m.I, m.J, tileDipSize, dpi, hiddenItemIds);
-                renderedCount++;
+            _missingBuffer.Clear();
+            int haveFresh = 0;
+            for (int j = j0; j <= j1; j++)
+            {
+                for (int i = i0; i <= i1; i++)
+                {
+                    var key = new TileKey(level, i, j);
+                    if (!_tiles.ContainsKey(key))
+                    {
+                        float dx = i - ci;
+                        float dy = j - cj;
+                        bool isStale = _stale.ContainsKey(key);
+                        _missingBuffer.Add(new MissingTile(i, j, isStale, dx * dx + dy * dy));
+                    }
+                    else
+                    {
+                        haveFresh++;
+                    }
+                }
+            }
+
+            missingCount = _missingBuffer.Count;
+            if (missingCount > 0)
+            {
+                _missingBuffer.Sort(CompareMissingTiles);
+
+                // Stale tiles (commit/edit) get generous budget when rasterization is enabled;
+                // fresh tiles respect maxNewTilesPerFrame and the wall-clock frame budget.
+                int staleBudget = commitStaleBudget ?? Math.Max(maxNewTilesPerFrame, DefaultCommitStaleBudget);
+                bool isInitialOpen = haveFresh == 0 && !FallbackLevel.HasValue && (overview == null || !overview.CanDrawFor(doc));
+                int freshBudget = isInitialOpen
+                    ? Math.Max(maxNewTilesPerFrame, InitialOpenTileBudget)
+                    : Math.Max(0, maxNewTilesPerFrame);
+
+                double effectiveMsBudget = isInitialOpen || (commitStaleBudget.HasValue && commitStaleBudget.Value >= DefaultCommitStaleBudget)
+                    ? Math.Max(maxRasterizeMs, 80.0)
+                    : Math.Max(maxRasterizeMs, 0.5);
+                long startTick = System.Diagnostics.Stopwatch.GetTimestamp();
+                double ticksToMs = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+
+                int staleDone = 0;
+                int freshDone = 0;
+                List<CanvasItem>? cachedPaintOrder = null;
+
+                for (int n = 0; n < _missingBuffer.Count; n++)
+                {
+                    MissingTile m = _missingBuffer[n];
+                    if (m.IsStale)
+                    {
+                        if (staleDone >= staleBudget) continue;
+                        staleDone++;
+                    }
+                    else
+                    {
+                        if (freshDone >= freshBudget) continue;
+                        if (renderedCount > 0 && (System.Diagnostics.Stopwatch.GetTimestamp() - startTick) * ticksToMs >= effectiveMsBudget)
+                            break;
+                        freshDone++;
+                    }
+
+                    cachedPaintOrder ??= TapeEngine.GetPaintOrder(doc.Items);
+                    RenderTile(creator, doc, cachedPaintOrder, bg, images, level, m.I, m.J, tileDipSize, dpi, hiddenItemIds);
+                    renderedCount++;
+                }
             }
         }
 
-        int remainingMissing = _missingBuffer.Count - renderedCount;
+        int remainingMissing = missingCount - renderedCount;
         hasPendingTiles = remainingMissing > 0;
 
         // Prune off-screen or wrong-level stale placeholders
@@ -423,6 +476,7 @@ public sealed class TileCache : IDisposable
         }
 
         var prevTransform = ds.Transform;
+        var prevAa = ds.Antialiasing;
         try
         {
             ds.Transform = Matrix3x2.Identity;
@@ -445,9 +499,14 @@ public sealed class TileCache : IDisposable
 
                 if (FallbackLevel.HasValue && MathF.Abs(FallbackLevel.Value - level) > 1e-4f)
                 {
-                    DrawFallbackLevel(ds, FallbackLevel.Value, visibleWorld, doc.View, tileDipSize, dpiScale);
+                    ds.Antialiasing = CanvasAntialiasing.Aliased;
+                    DrawFallbackLevel(ds, FallbackLevel.Value, visibleWorld, doc.View, tileDipSize);
                 }
             }
+
+            // Aliased edge rasterization prevents fractional-DPI 1px alpha seams between adjacent tiles
+            // while DrawImage(..., Linear) preserves smooth subpixel hardware bilinear filtering for 120Hz pan/zoom!
+            ds.Antialiasing = CanvasAntialiasing.Aliased;
 
             // Draw current-level tiles (fresh or stale placeholder)
             for (int j = j0; j <= j1; j++)
@@ -458,11 +517,11 @@ public sealed class TileCache : IDisposable
                     if (_tiles.TryGetValue(key, out TileEntry? tile))
                     {
                         tile.LastUsedTick = ++_tick;
-                        DrawTileToScreen(ds, tile.Target, i, j, tileDipSize, level, doc.View, dpiScale);
+                        DrawTileToScreen(ds, tile.Target, i, j, tileDipSize, level, doc.View);
                     }
                     else if (_stale.TryGetValue(key, out TileEntry? staleTile))
                     {
-                        DrawTileToScreen(ds, staleTile.Target, i, j, tileDipSize, level, doc.View, dpiScale);
+                        DrawTileToScreen(ds, staleTile.Target, i, j, tileDipSize, level, doc.View);
                     }
                 }
             }
@@ -474,10 +533,74 @@ public sealed class TileCache : IDisposable
         }
         finally
         {
+            ds.Antialiasing = prevAa;
             ds.Transform = prevTransform;
         }
 
         EvictIfNeeded();
+    }
+
+    /// <summary>
+    /// Pre-renders up to <paramref name="maxTiles"/> off-screen tiles in the 1-tile ring around the viewport
+    /// during idle periods so subsequent panning starts without missing-tile gaps.
+    /// Returns <c>true</c> if more ring tiles remain uncached.
+    /// </summary>
+    public bool PrefetchAdjacentRing(
+        ICanvasResourceCreator creator,
+        DocumentState doc,
+        BackgroundRenderer bg,
+        ImageStore? images,
+        float viewportWidthDip,
+        float viewportHeightDip,
+        float dpi,
+        int maxTiles = 2,
+        double maxMs = 4.0,
+        IReadOnlySet<string>? hiddenItemIds = null)
+    {
+        if (_disposed || maxTiles <= 0 || viewportWidthDip <= 0f || viewportHeightDip <= 0f)
+            return false;
+        if (dpi <= 0f) dpi = 96f;
+
+        EnsureDeviceAndDpi(creator.Device, dpi);
+        WorldRect visibleWorld = doc.View.ScreenRectToWorld(viewportWidthDip, viewportHeightDip);
+        float level = CurrentLevel;
+        float tileDipSize = TileSizePx * 96f / dpi;
+        float tileWorldSize = tileDipSize / level;
+
+        int i0 = (int)MathF.Floor(visibleWorld.Left / tileWorldSize) - 1;
+        int i1 = (int)MathF.Floor(visibleWorld.Right / tileWorldSize) + 1;
+        int j0 = (int)MathF.Floor(visibleWorld.Top / tileWorldSize) - 1;
+        int j1 = (int)MathF.Floor(visibleWorld.Bottom / tileWorldSize) + 1;
+
+        long startTick = System.Diagnostics.Stopwatch.GetTimestamp();
+        double ticksToMs = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        int rendered = 0;
+        bool hasMore = false;
+        List<CanvasItem>? ordered = null;
+
+        for (int j = j0; j <= j1; j++)
+        {
+            for (int i = i0; i <= i1; i++)
+            {
+                var key = new TileKey(level, i, j);
+                if (_tiles.ContainsKey(key)) continue;
+
+                if (rendered >= maxTiles || (rendered > 0 && (System.Diagnostics.Stopwatch.GetTimestamp() - startTick) * ticksToMs >= maxMs))
+                {
+                    hasMore = true;
+                    break;
+                }
+
+                ordered ??= TapeEngine.GetPaintOrder(doc.Items);
+                RenderTile(creator, doc, ordered, bg, images, level, i, j, tileDipSize, dpi, hiddenItemIds);
+                rendered++;
+            }
+            if (hasMore) break;
+        }
+
+        if (rendered > 0)
+            EvictIfNeeded();
+        return hasMore;
     }
 
     /// <summary>
@@ -646,6 +769,32 @@ public sealed class TileCache : IDisposable
         return (ds, creator, items, worldToTarget, deviceScale, highQuality) =>
         {
             List<CanvasItem> ordered = TapeEngine.GetPaintOrder(items);
+            bool hideCornellNotes = doc.CornellHideNotes && doc.Paper.IsCornell;
+            HashSet<string>? hiddenIds = null;
+
+            // Never leak hidden Cornell study notes in the low-res zoom overview!
+            if (hideCornellNotes)
+            {
+                int sheets = doc.Paper.EffectiveSheetCount;
+                for (int i = 0; i < ordered.Count; i++)
+                {
+                    CanvasItem it = ordered[i];
+                    WorldRect b = it.Bounds;
+                    if (b.IsEmpty) continue;
+                    int k0 = doc.Paper.SheetAtY(b.Top);
+                    int k1 = Math.Min(sheets - 1, doc.Paper.SheetAtY(b.Bottom));
+                    for (int k = k0; k <= k1; k++)
+                    {
+                        WorldRect notesRect = doc.Paper.CornellNotesRect(k);
+                        if (!notesRect.IsEmpty && notesRect.Intersects(b))
+                        {
+                            (hiddenIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(it.Id);
+                            break;
+                        }
+                    }
+                }
+            }
+
             RenderOrderedItemsCore(
                 ds,
                 creator,
@@ -662,7 +811,7 @@ public sealed class TileCache : IDisposable
                 highQuality: highQuality,
                 isTile: false,
                 backingTarget: null,
-                hiddenItemIds: null,
+                hiddenItemIds: hiddenIds,
                 drawNoteBadges: true,
                 preloadedExportBitmaps: null,
                 useSimpleHighlighterLayer: true);
@@ -1140,7 +1289,9 @@ public sealed class TileCache : IDisposable
                 continue;
 
             var notesTargetRect = new Rect(nl, nt, nr - nl, nb - nt);
-            WorldRect notesClipWorld = notesWorld.Intersect(renderBounds);
+            // Expand item-culling bounds by 3*sigma so GaussianBlurEffect has seamless neighbor context across tile edges
+            float blurPadWorld = CornellBlurSigmaWorld * 3f;
+            WorldRect notesClipWorld = notesWorld.Intersect(renderBounds.Expand(blurPadWorld));
 
             blurScratch ??= isTile
                 ? EnsureTileBlurScratch(creator, targetWidthDip, dpi)
@@ -1253,8 +1404,7 @@ public sealed class TileCache : IDisposable
         float fallbackLevel,
         WorldRect visibleWorld,
         ViewState view,
-        float tileDipSize,
-        float dpiScale)
+        float tileDipSize)
     {
         float fbWorldSize = tileDipSize / fallbackLevel;
         int fi0 = (int)MathF.Floor(visibleWorld.Left / fbWorldSize);
@@ -1274,11 +1424,11 @@ public sealed class TileCache : IDisposable
                 if (_tiles.TryGetValue(key, out TileEntry? tile))
                 {
                     tile.LastUsedTick = ++_tick;
-                    DrawTileToScreen(ds, tile.Target, i, j, tileDipSize, fallbackLevel, view, dpiScale);
+                    DrawTileToScreen(ds, tile.Target, i, j, tileDipSize, fallbackLevel, view);
                 }
                 else if (_stale.TryGetValue(key, out TileEntry? staleTile))
                 {
-                    DrawTileToScreen(ds, staleTile.Target, i, j, tileDipSize, fallbackLevel, view, dpiScale);
+                    DrawTileToScreen(ds, staleTile.Target, i, j, tileDipSize, fallbackLevel, view);
                 }
             }
         }
@@ -1291,22 +1441,23 @@ public sealed class TileCache : IDisposable
         int tileJ,
         float tileDipSize,
         float level,
-        ViewState view,
-        float dpiScale)
+        ViewState view)
     {
+        // Continuous subpixel coordinates + Aliased edge rasterization (set by caller):
+        // - Zero 1px stepping judder during slow 120Hz 1-finger pan or pinch-zoom
+        // - Zero 1px alpha hairline seams at fractional DPIs (125%, 150%, 175%, 200%, 250%)
         float k = view.Zoom / level;
-        float pxX0 = MathF.Floor((tileI * tileDipSize * k + view.Tx) * dpiScale);
-        float pxX1 = MathF.Floor(((tileI + 1) * tileDipSize * k + view.Tx) * dpiScale);
-        float pxY0 = MathF.Floor((tileJ * tileDipSize * k + view.Ty) * dpiScale);
-        float pxY1 = MathF.Floor(((tileJ + 1) * tileDipSize * k + view.Ty) * dpiScale);
+        float x0 = tileI * tileDipSize * k + view.Tx;
+        float x1 = (tileI + 1) * tileDipSize * k + view.Tx;
+        float y0 = tileJ * tileDipSize * k + view.Ty;
+        float y1 = (tileJ + 1) * tileDipSize * k + view.Ty;
 
-        float wDip = (pxX1 - pxX0) / dpiScale;
-        float hDip = (pxY1 - pxY0) / dpiScale;
+        float wDip = x1 - x0;
+        float hDip = y1 - y0;
         if (wDip <= 0f || hDip <= 0f)
             return;
 
-        var destRect = new Rect(pxX0 / dpiScale, pxY0 / dpiScale, wDip, hDip);
-        // Use tileTarget.Bounds directly so fractional DPIs (125/150/175%) never sample outside bounds
+        var destRect = new Rect(x0, y0, wDip, hDip);
         ds.DrawImage(tileTarget, destRect, tileTarget.Bounds, 1.0f, CanvasImageInterpolation.Linear);
     }
 

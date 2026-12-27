@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
 using NotizenWinUI.Models;
 using Windows.Foundation;
@@ -11,8 +12,9 @@ using UiColor = Windows.UI.Color;
 namespace NotizenWinUI.UI.Home;
 
 /// <summary>
-/// Orchestrates smooth 3D book-open, book-close, and subtle staggered grid entrance transitions
-/// matching NoteApp v1.6.4. Automatically respects Windows <see cref="UISettings.AnimationsEnabled"/>.
+/// Orchestrates silky 120Hz 3D book-open, book-close, new-book flight (with FLIP shelf reflow),
+/// and staggered grid entrance transitions matching NoteApp v1.6.4.
+/// Automatically respects Windows <see cref="UISettings.AnimationsEnabled"/>.
 /// </summary>
 public static class BookAnimationHelper
 {
@@ -49,12 +51,33 @@ public static class BookAnimationHelper
     }
 
     /// <summary>
-    /// Plays the 3D book-open transition: the clicked shelf cover springs to center stage,
-    /// hinges open to reveal dotted facing pages, zooms gently forward and dissolves as the
-    /// book header and page cards glide smoothly into place.
+    /// Captures a element-relative bounding rect safely for transition handoffs.
+    /// </summary>
+    public static Rect GetRectRelativeTo(UIElement element, UIElement reference)
+    {
+        try
+        {
+            GeneralTransform gt = element.TransformToVisual(reference);
+            Point topLeft = gt.TransformPoint(new Point(0, 0));
+            if (element is FrameworkElement fe)
+                return new Rect(topLeft.X, topLeft.Y, fe.ActualWidth, fe.ActualHeight);
+            return new Rect(topLeft.X, topLeft.Y, 0, 0);
+        }
+        catch
+        {
+            return new Rect(0, 0, 0, 0);
+        }
+    }
+
+    /// <summary>
+    /// Plays the 3D book-open transition: captures a crisp snapshot of the bookshelf so there is zero
+    /// frame-0 flash, lifts the clicked cover smoothly to center stage with subtle 3D tilt, hinges the
+    /// cover open in 3D to reveal facing dotted pages with dynamic turning sheen &amp; spine gutter shadow,
+    /// then zooms gently forward and dissolves as the book header and page cards glide into place.
     /// </summary>
     public static async Task AnimateBookOpenAsync(
         Canvas fxOverlay,
+        UIElement? snapshotTarget,
         UIElement? sourceCover,
         BookEntry book,
         bool darkMode,
@@ -70,6 +93,9 @@ public static class BookAnimationHelper
             switchToBookView();
             return;
         }
+
+        if (sourceCover is BookCoverControl srcBookCover)
+            srcBookCover.ResetHoverState();
 
         Rect r0 = GetRectRelativeTo(sourceCover, fxOverlay);
         if (r0.Width < 20 || r0.Height < 20)
@@ -88,27 +114,28 @@ public static class BookAnimationHelper
         Rect r1 = ComputeStageRect(r0, hostW, hostH);
         Rect r2 = ComputeGrownRect(r1, 1.09);
 
-        // Prepare overlay backdrop & 3D book actor
+        // Capture a pixel-sharp snapshot of the shelf BEFORE switching views (prevents any frame-0 pop!)
+        RenderTargetBitmap? shelfSnapshot = await CaptureSnapshotAsync(snapshotTarget);
+        if (ct.IsCancellationRequested)
+        {
+            cts.Dispose();
+            return;
+        }
+
         fxOverlay.Children.Clear();
         fxOverlay.Visibility = Visibility.Visible;
 
-        var backdrop = new Border
-        {
-            Width = hostW,
-            Height = hostH,
-            Background = HomeThemePalette.Brush(HomeThemePalette.Bg(darkMode)),
-            Opacity = 0.94
-        };
-        Canvas.SetLeft(backdrop, 0);
-        Canvas.SetTop(backdrop, 0);
-        fxOverlay.Children.Add(backdrop);
+        Grid snapLayer = BuildSnapshotLayer(shelfSnapshot, hostW, hostH, darkMode, maskOutRect: r0);
+        Canvas.SetLeft(snapLayer, 0);
+        Canvas.SetTop(snapLayer, 0);
+        fxOverlay.Children.Add(snapLayer);
 
         var actor = CreateAnimatedBookActor(book, r0, darkMode);
         Canvas.SetLeft(actor.Root, r0.Left);
         Canvas.SetTop(actor.Root, r0.Top);
         fxOverlay.Children.Add(actor.Root);
 
-        // Switch underlying HomeView to Book mode and hide items until reveal phase
+        // Switch underlying HomeView to Book mode behind the opaque snapshot layer
         switchToBookView();
 
         IReadOnlyList<UIElement> items = getPageElements();
@@ -122,6 +149,10 @@ public static class BookAnimationHelper
             item.Opacity = 0;
             var tf = EnsureCompositeTransform(item);
             tf.TranslateY = 14;
+            tf.ScaleX = 0.985;
+            tf.ScaleY = 0.985;
+            if (item is FrameworkElement fe)
+                fe.RenderTransformOrigin = new Point(0.5, 0.5);
             itemTransforms.Add((item, tf));
         }
 
@@ -129,20 +160,20 @@ public static class BookAnimationHelper
         {
             const double flyMs = 460;
             const double openDelay = 85;
-            const double openDur = 480;
+            const double openDur = 490;
             const double fadeDelay = openDelay + openDur - 110;
             const double fadeDur = 360;
-            const double headDelay = 160;
+            const double headDelay = 165;
             const double headDur = 300;
             const double totalMs = fadeDelay + fadeDur + 120;
 
             await RunFrameLoopAsync(totalMs, elapsed =>
             {
-                // 1. Backdrop fades out smoothly
-                double bT = Math.Clamp(elapsed / 240.0, 0.0, 1.0);
-                backdrop.Opacity = 0.94 * (1.0 - EaseOutQuad(bT));
+                // 1. Old shelf snapshot dissolves smoothly
+                double sT = Math.Clamp(elapsed / 240.0, 0.0, 1.0);
+                snapLayer.Opacity = 1.0 - EaseOutQuad(sT);
 
-                // 2. Book position & scale: spring r0 -> r1, then gently approach r2
+                // 2. Book springs smoothly from r0 -> r1, then gently approaches r2
                 double flyP = EvaluateSpring(elapsed / 1000.0, bounce: 0.06, responseMs: flyMs);
                 double curLeft = Lerp(r0.Left, r1.Left, flyP);
                 double curTop = Lerp(r0.Top, r1.Top, flyP);
@@ -162,19 +193,23 @@ public static class BookAnimationHelper
                 actor.RootTransform.ScaleX = curScale;
                 actor.RootTransform.ScaleY = curScale;
 
+                // Subtle 3D book lift tilt during flight
+                double liftCurve = Math.Sin(Math.Clamp(elapsed / 560.0, 0.0, 1.0) * Math.PI);
+                actor.StageProjection.RotationX = -6.5 * liftCurve;
+
                 // 3. Lid hinges open (0 -> 180 deg)
                 double lidT = Math.Clamp((elapsed - openDelay) / openDur, 0.0, 1.0);
                 double lidE = EvaluateCubicBezier(lidT, 0.45, 0.05, 0.2, 1.0);
                 actor.SetOpenProgress(lidE);
 
-                // 4. Book dissolves into the open page grid
+                // 4. Open book dissolves smoothly into the page grid
                 if (elapsed >= fadeDelay)
                 {
                     double fT = Math.Clamp((elapsed - fadeDelay) / fadeDur, 0.0, 1.0);
                     actor.Root.Opacity = 1.0 - EaseOutQuad(fT);
                 }
 
-                // 5. Header glides in
+                // 5. Book header glides in cleanly
                 if (elapsed >= headDelay)
                 {
                     double hT = Math.Clamp((elapsed - headDelay) / headDur, 0.0, 1.0);
@@ -186,13 +221,16 @@ public static class BookAnimationHelper
                 // 6. Page cards stagger in smoothly
                 for (int i = 0; i < itemTransforms.Count; i++)
                 {
-                    double delay = fadeDelay + 45 + Math.Min(i, 10) * 28;
+                    double delay = fadeDelay + 35 + Math.Min(i, 10) * 26;
                     if (elapsed >= delay)
                     {
                         double iT = Math.Clamp((elapsed - delay) / 340.0, 0.0, 1.0);
                         double iE = EvaluateCubicBezier(iT, 0.2, 0.7, 0.2, 1.0);
                         itemTransforms[i].Element.Opacity = iE;
                         itemTransforms[i].Transform.TranslateY = Lerp(14, 0, iE);
+                        double sc = Lerp(0.985, 1.0, iE);
+                        itemTransforms[i].Transform.ScaleX = sc;
+                        itemTransforms[i].Transform.ScaleY = sc;
                     }
                 }
             }, ct);
@@ -205,6 +243,8 @@ public static class BookAnimationHelper
             {
                 el.Opacity = 1;
                 tf.TranslateY = 0;
+                tf.ScaleX = 1;
+                tf.ScaleY = 1;
             }
 
             if (_activeCts == cts)
@@ -218,15 +258,19 @@ public static class BookAnimationHelper
     }
 
     /// <summary>
-    /// Plays the 3D book-close transition: the open book appears at center stage, closes its cover,
-    /// and springs cleanly back into its shelf slot while the bookshelf fades into view.
+    /// Plays the 3D book-close transition: captures the page grid snapshot, fades it out as the open
+    /// book settles onto center stage, hinges the cover shut in 3D, and springs back cleanly into its
+    /// exact shelf slot while sibling books and header glide in.
     /// </summary>
     public static async Task AnimateBookCloseAsync(
         Canvas fxOverlay,
+        UIElement? snapshotTarget,
         BookEntry book,
         bool darkMode,
         Action switchToShelfView,
         Func<string, UIElement?> findTargetCover,
+        Func<string, UIElement?>? findTargetCaption,
+        Action<UIElement>? ensureTargetVisible,
         UIElement headerElement,
         Func<IReadOnlyList<UIElement>> getOtherShelfElements)
     {
@@ -246,21 +290,23 @@ public static class BookAnimationHelper
         double hostW = fxOverlay.ActualWidth;
         double hostH = fxOverlay.ActualHeight;
 
+        // Capture a crisp snapshot of the book view before switching underneath
+        RenderTargetBitmap? bookSnapshot = await CaptureSnapshotAsync(snapshotTarget);
+        if (ct.IsCancellationRequested)
+        {
+            cts.Dispose();
+            return;
+        }
+
         fxOverlay.Children.Clear();
         fxOverlay.Visibility = Visibility.Visible;
 
-        var backdrop = new Border
-        {
-            Width = hostW,
-            Height = hostH,
-            Background = HomeThemePalette.Brush(HomeThemePalette.Bg(darkMode)),
-            Opacity = 0.94
-        };
-        Canvas.SetLeft(backdrop, 0);
-        Canvas.SetTop(backdrop, 0);
-        fxOverlay.Children.Add(backdrop);
+        Grid snapLayer = BuildSnapshotLayer(bookSnapshot, hostW, hostH, darkMode, maskOutRect: null);
+        Canvas.SetLeft(snapLayer, 0);
+        Canvas.SetTop(snapLayer, 0);
+        fxOverlay.Children.Add(snapLayer);
 
-        // Switch underlying view to Shelf and force layout so target cover rect is measured
+        // Switch underlying view to Shelf and force layout so target cover rect is exact
         switchToShelfView();
         fxOverlay.UpdateLayout();
 
@@ -273,6 +319,13 @@ public static class BookAnimationHelper
             cts.Dispose();
             return;
         }
+
+        if (targetCover is BookCoverControl targetBookCover)
+            targetBookCover.ResetHoverState();
+
+        // Scroll target book into view if it would land outside the visible viewport
+        ensureTargetVisible?.Invoke(targetCover);
+        fxOverlay.UpdateLayout();
 
         Rect r0 = GetRectRelativeTo(targetCover, fxOverlay);
         if (r0.Width < 20 || r0.Height < 20)
@@ -288,6 +341,14 @@ public static class BookAnimationHelper
         Rect r2 = ComputeGrownRect(r1, 1.09);
 
         targetCover.Opacity = 0;
+        UIElement? targetCaption = findTargetCaption?.Invoke(book.Id);
+        CompositeTransform? captionTf = null;
+        if (targetCaption != null)
+        {
+            targetCaption.Opacity = 0;
+            captionTf = EnsureCompositeTransform(targetCaption);
+            captionTf.TranslateY = 5;
+        }
 
         headerElement.Opacity = 0;
         var headerTf = EnsureCompositeTransform(headerElement);
@@ -320,28 +381,29 @@ public static class BookAnimationHelper
         try
         {
             const double enterDur = 240;
-            const double closeDelay = 190;
-            const double closeDur = 400;
-            const double backDelay = closeDelay + closeDur * 0.62;
+            const double closeDelay = 195;
+            const double closeDur = 410;
+            const double backDelay = closeDelay + closeDur * 0.60;
             const double backSpringMs = 430;
-            const double totalMs = backDelay + 440;
+            const double captionDelay = backDelay + 280;
+            const double totalMs = backDelay + 450;
 
             await RunFrameLoopAsync(totalMs, elapsed =>
             {
-                // 1. Backdrop fades away
-                double bT = Math.Clamp(elapsed / 260.0, 0.0, 1.0);
-                backdrop.Opacity = 0.94 * (1.0 - EaseOutQuad(bT));
+                // 1. Page-grid snapshot fades away cleanly
+                double sT = Math.Clamp(elapsed / 250.0, 0.0, 1.0);
+                snapLayer.Opacity = 1.0 - EaseOutQuad(sT);
 
                 // 2. Open book fades in & settles from r2 -> r1
                 double inT = Math.Clamp(elapsed / enterDur, 0.0, 1.0);
                 double inE = EvaluateCubicBezier(inT, 0.2, 0.7, 0.2, 1.0);
-                actor.Root.Opacity = Math.Min(1.0, inT * 1.35);
+                actor.Root.Opacity = Math.Min(1.0, inT * 1.45);
 
                 double curLeft = Lerp(r2.Left, r1.Left, inE);
                 double curTop = Lerp(r2.Top, r1.Top, inE);
                 double curScale = Lerp(s2, s1, inE);
 
-                // 3. Lid closes (180 -> 0 deg)
+                // 3. Cover hinges shut (180 -> 0 deg)
                 if (elapsed >= closeDelay)
                 {
                     double cT = Math.Clamp((elapsed - closeDelay) / closeDur, 0.0, 1.0);
@@ -349,13 +411,20 @@ public static class BookAnimationHelper
                     actor.SetOpenProgress(1.0 - cE);
                 }
 
-                // 4. Closed book springs back into shelf slot r0
+                // 4. Closed book springs back cleanly into exact shelf slot r0
                 if (elapsed >= backDelay)
                 {
                     double bP = EvaluateSpring((elapsed - backDelay) / 1000.0, bounce: 0.07, responseMs: backSpringMs);
                     curLeft = Lerp(r1.Left, r0.Left, bP);
                     curTop = Lerp(r1.Top, r0.Top, bP);
                     curScale = Lerp(s1, 1.0, bP);
+
+                    double tiltCurve = Math.Sin(Math.Clamp((elapsed - backDelay) / 380.0, 0.0, 1.0) * Math.PI);
+                    actor.StageProjection.RotationX = -5.5 * tiltCurve;
+                }
+                else
+                {
+                    actor.StageProjection.RotationX = 0;
                 }
 
                 actor.RootTransform.TranslateX = curLeft - r0.Left;
@@ -363,16 +432,16 @@ public static class BookAnimationHelper
                 actor.RootTransform.ScaleX = curScale;
                 actor.RootTransform.ScaleY = curScale;
 
-                // 5. Header reveals
-                if (elapsed >= 180)
+                // 5. Shelf header reveals
+                if (elapsed >= 190)
                 {
-                    double hT = Math.Clamp((elapsed - 180) / 300.0, 0.0, 1.0);
+                    double hT = Math.Clamp((elapsed - 190) / 300.0, 0.0, 1.0);
                     double hE = EvaluateCubicBezier(hT, 0.2, 0.7, 0.2, 1.0);
                     headerElement.Opacity = hE;
                     headerTf.TranslateY = Lerp(-5, 0, hE);
                 }
 
-                // 6. Sibling books stagger in
+                // 6. Sibling shelf books glide into view
                 for (int i = 0; i < otherTransforms.Count; i++)
                 {
                     double d = backDelay + Math.Min(i, 8) * 24;
@@ -384,11 +453,25 @@ public static class BookAnimationHelper
                         otherTransforms[i].Transform.TranslateY = Lerp(8, 0, oE);
                     }
                 }
+
+                // 7. Target book caption gently fades in as the cover lands
+                if (targetCaption != null && captionTf != null && elapsed >= captionDelay)
+                {
+                    double cpT = Math.Clamp((elapsed - captionDelay) / 220.0, 0.0, 1.0);
+                    double cpE = EaseOutQuad(cpT);
+                    targetCaption.Opacity = cpE;
+                    captionTf.TranslateY = Lerp(5, 0, cpE);
+                }
             }, ct);
         }
         finally
         {
             targetCover.Opacity = 1;
+            if (targetCaption != null && captionTf != null)
+            {
+                targetCaption.Opacity = 1;
+                captionTf.TranslateY = 0;
+            }
             headerElement.Opacity = 1;
             headerTf.TranslateY = 0;
             foreach (var (el, tf) in otherTransforms)
@@ -408,14 +491,172 @@ public static class BookAnimationHelper
     }
 
     /// <summary>
+    /// Plays the NoteApp v1.5.1 New-Book flight transition: flies the newly created book cover smoothly
+    /// from <paramref name="fromRect"/> (the dialog's live preview cover) into its new shelf slot while
+    /// existing shelf tiles smoothly FLIP-slide into their new positions, then gently pauses before
+    /// opening the newly created book.
+    /// </summary>
+    public static async Task AnimateNewBookAsync(
+        Canvas fxOverlay,
+        BookEntry newBook,
+        bool darkMode,
+        Rect? fromRect,
+        UIElement targetCover,
+        UIElement? targetCaption,
+        IReadOnlyList<(UIElement Element, Point OldOffset)> flipSiblings)
+    {
+        if (!AnimationsEnabled
+            || fxOverlay.ActualWidth < 80
+            || fxOverlay.ActualHeight < 80)
+        {
+            return;
+        }
+
+        fxOverlay.UpdateLayout();
+        Rect r0 = GetRectRelativeTo(targetCover, fxOverlay);
+        if (r0.Width < 20 || r0.Height < 20)
+            return;
+
+        CancelActive();
+        var cts = new CancellationTokenSource();
+        _activeCts = cts;
+        CancellationToken ct = cts.Token;
+
+        double hostW = fxOverlay.ActualWidth;
+        double hostH = fxOverlay.ActualHeight;
+
+        Rect rStart = fromRect.HasValue && fromRect.Value.Width >= 24 && fromRect.Value.Height >= 24
+            ? fromRect.Value
+            : new Rect(
+                hostW * 0.5 - r0.Width * 0.42,
+                hostH * 0.5 - r0.Height * 0.42,
+                r0.Width * 0.84,
+                r0.Height * 0.84);
+
+        // Prepare FLIP deltas for existing shelf tiles (e.g. "+ Neues Buch" sliding right)
+        var flipItems = new List<(CompositeTransform Transform, double Dx, double Dy)>(flipSiblings.Count);
+        foreach (var (el, oldPt) in flipSiblings)
+        {
+            Rect cur = GetRectRelativeTo(el, fxOverlay);
+            double dx = oldPt.X - cur.Left;
+            double dy = oldPt.Y - cur.Top;
+            if (Math.Abs(dx) + Math.Abs(dy) > 0.75)
+            {
+                var tf = EnsureCompositeTransform(el);
+                tf.TranslateX = dx;
+                tf.TranslateY = dy;
+                flipItems.Add((tf, dx, dy));
+            }
+        }
+
+        targetCover.Opacity = 0;
+        CompositeTransform? captionTf = null;
+        if (targetCaption != null)
+        {
+            targetCaption.Opacity = 0;
+            captionTf = EnsureCompositeTransform(targetCaption);
+            captionTf.TranslateY = 6;
+        }
+
+        fxOverlay.Children.Clear();
+        fxOverlay.Visibility = Visibility.Visible;
+
+        var flyTf = new CompositeTransform();
+        var flyingCover = new BookCoverControl
+        {
+            Width = r0.Width,
+            Height = r0.Height,
+            BookName = newBook.Name,
+            ColorKey = newBook.ColorKey,
+            PageCount = 0,
+            ShowPageCountBadge = true,
+            IsMini = false,
+            IsDarkMode = darkMode,
+            IsInteractive = false,
+            EnforceAspectRatio = false,
+            RenderTransformOrigin = new Point(0, 0),
+            RenderTransform = flyTf,
+            IsHitTestVisible = false
+        };
+        double startScale = rStart.Width / r0.Width;
+        flyTf.TranslateX = rStart.Left - r0.Left;
+        flyTf.TranslateY = rStart.Top - r0.Top;
+        flyTf.ScaleX = startScale;
+        flyTf.ScaleY = startScale;
+
+        Canvas.SetLeft(flyingCover, r0.Left);
+        Canvas.SetTop(flyingCover, r0.Top);
+        fxOverlay.Children.Add(flyingCover);
+
+        try
+        {
+            const double flightMs = 470;
+            const double flipMs = 430;
+            const double captionDelay = 220;
+            const double pauseMs = 85;
+            const double totalMs = flightMs + pauseMs;
+
+            await RunFrameLoopAsync(totalMs, elapsed =>
+            {
+                // 1. Existing shelf items FLIP-slide smoothly to their new slots
+                double flP = EvaluateSpring(elapsed / 1000.0, bounce: 0.10, responseMs: flipMs);
+                for (int i = 0; i < flipItems.Count; i++)
+                {
+                    flipItems[i].Transform.TranslateX = flipItems[i].Dx * (1.0 - flP);
+                    flipItems[i].Transform.TranslateY = flipItems[i].Dy * (1.0 - flP);
+                }
+
+                // 2. New cover springs smoothly from dialog preview -> shelf slot
+                double p = EvaluateSpring(elapsed / 1000.0, bounce: 0.11, responseMs: flightMs);
+                flyTf.TranslateX = Lerp(rStart.Left - r0.Left, 0.0, p);
+                flyTf.TranslateY = Lerp(rStart.Top - r0.Top, 0.0, p);
+                double sc = Lerp(startScale, 1.0, p);
+                flyTf.ScaleX = sc;
+                flyTf.ScaleY = sc;
+
+                // 3. Caption gently fades up once the cover nears landing
+                if (targetCaption != null && captionTf != null && elapsed >= captionDelay)
+                {
+                    double cT = Math.Clamp((elapsed - captionDelay) / 240.0, 0.0, 1.0);
+                    double cE = EaseOutQuad(cT);
+                    targetCaption.Opacity = cE;
+                    captionTf.TranslateY = Lerp(6, 0, cE);
+                }
+            }, ct);
+        }
+        finally
+        {
+            targetCover.Opacity = 1;
+            if (targetCaption != null && captionTf != null)
+            {
+                targetCaption.Opacity = 1;
+                captionTf.TranslateY = 0;
+            }
+            for (int i = 0; i < flipItems.Count; i++)
+            {
+                flipItems[i].Transform.TranslateX = 0;
+                flipItems[i].Transform.TranslateY = 0;
+            }
+
+            if (_activeCts == cts)
+            {
+                fxOverlay.Children.Clear();
+                fxOverlay.Visibility = Visibility.Collapsed;
+                _activeCts = null;
+            }
+            cts.Dispose();
+        }
+    }
+
+    /// <summary>
     /// Subtle staggered entrance fade-up for grid items (skipped when Windows animations are disabled).
     /// </summary>
     public static void AnimateGridEntrance(IReadOnlyList<UIElement> items)
     {
         if (!AnimationsEnabled || items.Count == 0) return;
 
-        var tracked = new List<(UIElement Element, CompositeTransform Transform)>(Math.Min(items.Count, 16));
         int count = Math.Min(items.Count, 16);
+        var tracked = new List<(UIElement Element, CompositeTransform Transform)>(count);
         for (int i = 0; i < count; i++)
         {
             UIElement el = items[i];
@@ -458,34 +699,119 @@ public static class BookAnimationHelper
         }
     }
 
+    // ---------- Snapshot Capture Helper ----------
+
+    private static async Task<RenderTargetBitmap?> CaptureSnapshotAsync(UIElement? target)
+    {
+        if (target == null) return null;
+        if (target is FrameworkElement fe && (fe.ActualWidth < 16 || fe.ActualHeight < 16))
+            return null;
+
+        try
+        {
+            var rtb = new RenderTargetBitmap();
+            await rtb.RenderAsync(target);
+            return rtb;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static Grid BuildSnapshotLayer(
+        RenderTargetBitmap? snapshot,
+        double hostW,
+        double hostH,
+        bool darkMode,
+        Rect? maskOutRect)
+    {
+        var layer = new Grid
+        {
+            Width = hostW,
+            Height = hostH,
+            Background = HomeThemePalette.Brush(HomeThemePalette.Bg(darkMode)),
+            IsHitTestVisible = false
+        };
+
+        if (snapshot != null)
+        {
+            layer.Children.Add(new Image
+            {
+                Source = snapshot,
+                Width = hostW,
+                Height = hostH,
+                Stretch = Stretch.Fill,
+                IsHitTestVisible = false
+            });
+
+            // Cleanly mask out the lifted book from the static shelf snapshot so there is zero ghost duplicate
+            if (maskOutRect.HasValue)
+            {
+                Rect r = maskOutRect.Value;
+                var mask = new Border
+                {
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Margin = new Thickness(
+                        Math.Max(0, r.Left - 8),
+                        Math.Max(0, r.Top - 8),
+                        0,
+                        0),
+                    Width = r.Width + 16,
+                    Height = r.Height + 22,
+                    CornerRadius = new CornerRadius(12),
+                    Background = HomeThemePalette.Brush(HomeThemePalette.Bg(darkMode)),
+                    IsHitTestVisible = false
+                };
+                layer.Children.Add(mask);
+            }
+        }
+
+        return layer;
+    }
+
     // ---------- 3D Animated Book Actor ----------
 
     private sealed class AnimatedBookActor
     {
         public required Grid Root { get; init; }
         public required CompositeTransform RootTransform { get; init; }
+        public required PlaneProjection StageProjection { get; init; }
         public required PlaneProjection LidProjection { get; init; }
         public required UIElement FrontFace { get; init; }
+        public required UIElement FrontShade { get; init; }
         public required UIElement InnerLeftPage { get; init; }
+        public required UIElement InnerLeftShade { get; init; }
         public required UIElement LeftShadow { get; init; }
         public required UIElement RightGutterShade { get; init; }
+        public required UIElement SpineEdgeStrip { get; init; }
 
         public void SetOpenProgress(double progress)
         {
             double p = Math.Clamp(progress, 0.0, 1.0);
             double deg = p * 180.0;
+            double rad = p * Math.PI;
             LidProjection.RotationY = deg;
 
             bool pastMid = deg >= 90.0;
             FrontFace.Visibility = pastMid ? Visibility.Collapsed : Visibility.Visible;
             InnerLeftPage.Visibility = pastMid ? Visibility.Visible : Visibility.Collapsed;
 
+            // Realistic directional page-turn shading peaking near 90 deg
+            double turnShade = Math.Sin(rad) * 0.30;
+            FrontShade.Opacity = pastMid ? 0.0 : turnShade;
+            InnerLeftShade.Opacity = pastMid ? turnShade : 0.0;
+
             // Left page table shadow appears smoothly in final 35% of opening
             double shT = Math.Clamp((p - 0.65) / 0.35, 0.0, 1.0);
             LeftShadow.Opacity = shT;
 
             // Spine gutter crease shadow strengthens as book opens
-            RightGutterShade.Opacity = Math.Clamp(p * 1.2, 0.0, 1.0);
+            RightGutterShade.Opacity = Math.Clamp(p * 1.25, 0.0, 1.0);
+
+            // Spine edge subtly visible while closed/opening, flat when fully open
+            SpineEdgeStrip.Opacity = Math.Clamp(1.0 - p * 1.4, 0.0, 1.0);
         }
     }
 
@@ -498,6 +824,13 @@ public static class BookAnimationHelper
         UiColor pageEdge = HomeThemePalette.PageEdge(darkMode);
 
         var rootTf = new CompositeTransform();
+        var stageProj = new PlaneProjection
+        {
+            CenterOfRotationX = 0.0,
+            CenterOfRotationY = 0.5,
+            RotationX = 0.0
+        };
+
         var root = new Grid
         {
             Width = w,
@@ -507,27 +840,35 @@ public static class BookAnimationHelper
             IsHitTestVisible = false
         };
 
-        // Soft shadow beneath left half when opened
+        var stage = new Grid
+        {
+            Width = w,
+            Height = h,
+            Projection = stageProj
+        };
+        root.Children.Add(stage);
+
+        // Soft table shadow beneath left half when opened
         var leftShadow = new Border
         {
             Width = w,
             Height = h,
-            Margin = new Thickness(-w + 4, 14, 0, -10),
+            Margin = new Thickness(-w + 4, 16, 0, -12),
             HorizontalAlignment = HorizontalAlignment.Left,
             CornerRadius = new CornerRadius(12, 4, 4, 12),
-            Background = HomeThemePalette.Brush(UiColor.FromArgb(darkMode ? (byte)130 : (byte)55, 0, 0, 0)),
+            Background = HomeThemePalette.Brush(UiColor.FromArgb(darkMode ? (byte)135 : (byte)54, 0, 0, 0)),
             Opacity = 0
         };
-        root.Children.Add(leftShadow);
+        stage.Children.Add(leftShadow);
 
-        // Soft shadow beneath right half
+        // Soft table shadow beneath right half
         var rightShadow = new Border
         {
-            Margin = new Thickness(4, 14, -4, -10),
+            Margin = new Thickness(4, 16, -4, -12),
             CornerRadius = new CornerRadius(4, 12, 12, 4),
-            Background = HomeThemePalette.Brush(UiColor.FromArgb(darkMode ? (byte)130 : (byte)55, 0, 0, 0))
+            Background = HomeThemePalette.Brush(UiColor.FromArgb(darkMode ? (byte)135 : (byte)54, 0, 0, 0))
         };
-        root.Children.Add(rightShadow);
+        stage.Children.Add(rightShadow);
 
         // Right half: Back cover + right cream dotted page
         var backBrush = new LinearGradientBrush
@@ -535,7 +876,7 @@ public static class BookAnimationHelper
             StartPoint = new Point(0.15, 0),
             EndPoint = new Point(0.85, 1)
         };
-        backBrush.GradientStops.Add(new GradientStop { Color = HomeThemePalette.Mix(palette.LightColor, palette.DarkColor, 0.75), Offset = 0 });
+        backBrush.GradientStops.Add(new GradientStop { Color = HomeThemePalette.Mix(palette.LightColor, palette.DarkColor, 0.78), Offset = 0 });
         backBrush.GradientStops.Add(new GradientStop { Color = palette.DarkColor, Offset = 1 });
 
         var backCover = new Border
@@ -550,7 +891,7 @@ public static class BookAnimationHelper
         {
             CornerRadius = new CornerRadius(0, 6, 6, 0),
             Background = HomeThemePalette.Brush(pageBg),
-            BorderThickness = new Thickness(0, 0.5, 1, 0.5),
+            BorderThickness = new Thickness(0, 0.5, 1.5, 0.5),
             BorderBrush = HomeThemePalette.Brush(pageEdge)
         };
         rightPageGrid.Children.Add(rightPage);
@@ -560,7 +901,7 @@ public static class BookAnimationHelper
         var rightGutter = new Border
         {
             HorizontalAlignment = HorizontalAlignment.Left,
-            Width = Math.Max(14, w * 0.14),
+            Width = Math.Max(16, w * 0.16),
             Opacity = 0,
             Background = new LinearGradientBrush
             {
@@ -568,15 +909,25 @@ public static class BookAnimationHelper
                 EndPoint = new Point(1, 0),
                 GradientStops =
                 {
-                    new GradientStop { Color = UiColor.FromArgb(88, 0, 0, 0), Offset = 0 },
-                    new GradientStop { Color = UiColor.FromArgb(24, 0, 0, 0), Offset = 0.45 },
+                    new GradientStop { Color = UiColor.FromArgb(105, 0, 0, 0), Offset = 0 },
+                    new GradientStop { Color = UiColor.FromArgb(30, 0, 0, 0), Offset = 0.42 },
                     new GradientStop { Color = UiColor.FromArgb(0, 0, 0, 0), Offset = 1 }
                 }
             }
         };
         rightPageGrid.Children.Add(rightGutter);
         backCover.Child = rightPageGrid;
-        root.Children.Add(backCover);
+        stage.Children.Add(backCover);
+
+        // Dark left spine edge strip
+        var spineEdgeStrip = new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Width = 5,
+            CornerRadius = new CornerRadius(4, 0, 0, 4),
+            Background = HomeThemePalette.Brush(HomeThemePalette.Mix(palette.DarkColor, UiColor.FromArgb(255, 0, 0, 0), 0.72))
+        };
+        stage.Children.Add(spineEdgeStrip);
 
         // Hinged Front Lid (rotates around left spine edge CenterOfRotationX = 0)
         var lidProjection = new PlaneProjection
@@ -592,7 +943,8 @@ public static class BookAnimationHelper
             Projection = lidProjection
         };
 
-        // Front side of lid: exact tactile book cover
+        // Front side of lid: exact tactile book cover + dynamic turning shade
+        var frontFaceGrid = new Grid();
         var frontCover = new BookCoverControl
         {
             Width = w,
@@ -601,11 +953,22 @@ public static class BookAnimationHelper
             ColorKey = book.ColorKey,
             IsDarkMode = darkMode,
             IsInteractive = false,
-            EnforceAspectRatio = false
+            EnforceAspectRatio = false,
+            ShowPageStack = true
         };
-        lidGrid.Children.Add(frontCover);
+        var frontShade = new Border
+        {
+            Margin = new Thickness(0, 0, 5, 0),
+            CornerRadius = new CornerRadius(4, 12, 12, 4),
+            Background = HomeThemePalette.Brush(UiColor.FromArgb(255, 0, 0, 0)),
+            Opacity = 0,
+            IsHitTestVisible = false
+        };
+        frontFaceGrid.Children.Add(frontCover);
+        frontFaceGrid.Children.Add(frontShade);
+        lidGrid.Children.Add(frontFaceGrid);
 
-        // Back side of lid (revealed past 90 deg): inner cover + left dotted page
+        // Back side of lid (revealed past 90 deg): inner cover + left dotted page + dynamic shade
         var innerLeftContainer = new Border
         {
             CornerRadius = new CornerRadius(4, 12, 12, 4),
@@ -619,41 +982,55 @@ public static class BookAnimationHelper
         {
             CornerRadius = new CornerRadius(0, 6, 6, 0),
             Background = HomeThemePalette.Brush(pageBg),
-            BorderThickness = new Thickness(0, 0.5, 1, 0.5),
+            BorderThickness = new Thickness(0, 0.5, 1.5, 0.5),
             BorderBrush = HomeThemePalette.Brush(pageEdge)
         });
         leftPageGrid.Children.Add(CreateSubtleDotOverlay(w - 6, h - 10, pageEdge));
-        // Gutter shadow sits at local x=0 (which maps to the center spine crease when rotated 180 deg!)
+
+        // Gutter shadow at local x=0 maps to the center spine crease when rotated 180 deg
         leftPageGrid.Children.Add(new Border
         {
             HorizontalAlignment = HorizontalAlignment.Left,
-            Width = Math.Max(14, w * 0.14),
+            Width = Math.Max(16, w * 0.16),
             Background = new LinearGradientBrush
             {
                 StartPoint = new Point(0, 0),
                 EndPoint = new Point(1, 0),
                 GradientStops =
                 {
-                    new GradientStop { Color = UiColor.FromArgb(95, 0, 0, 0), Offset = 0 },
-                    new GradientStop { Color = UiColor.FromArgb(28, 0, 0, 0), Offset = 0.45 },
+                    new GradientStop { Color = UiColor.FromArgb(110, 0, 0, 0), Offset = 0 },
+                    new GradientStop { Color = UiColor.FromArgb(32, 0, 0, 0), Offset = 0.42 },
                     new GradientStop { Color = UiColor.FromArgb(0, 0, 0, 0), Offset = 1 }
                 }
             }
         });
+
+        var innerLeftShade = new Border
+        {
+            CornerRadius = new CornerRadius(0, 6, 6, 0),
+            Background = HomeThemePalette.Brush(UiColor.FromArgb(255, 0, 0, 0)),
+            Opacity = 0,
+            IsHitTestVisible = false
+        };
+        leftPageGrid.Children.Add(innerLeftShade);
         innerLeftContainer.Child = leftPageGrid;
         lidGrid.Children.Add(innerLeftContainer);
 
-        root.Children.Add(lidGrid);
+        stage.Children.Add(lidGrid);
 
         return new AnimatedBookActor
         {
             Root = root,
             RootTransform = rootTf,
+            StageProjection = stageProj,
             LidProjection = lidProjection,
-            FrontFace = frontCover,
+            FrontFace = frontFaceGrid,
+            FrontShade = frontShade,
             InnerLeftPage = innerLeftContainer,
+            InnerLeftShade = innerLeftShade,
             LeftShadow = leftShadow,
-            RightGutterShade = rightGutter
+            RightGutterShade = rightGutter,
+            SpineEdgeStrip = spineEdgeStrip
         };
     }
 
@@ -683,22 +1060,6 @@ public static class BookAnimationHelper
     }
 
     // ---------- Geometry & Easing Helpers ----------
-
-    private static Rect GetRectRelativeTo(UIElement element, UIElement reference)
-    {
-        try
-        {
-            GeneralTransform gt = element.TransformToVisual(reference);
-            Point topLeft = gt.TransformPoint(new Point(0, 0));
-            if (element is FrameworkElement fe)
-                return new Rect(topLeft.X, topLeft.Y, fe.ActualWidth, fe.ActualHeight);
-            return new Rect(topLeft.X, topLeft.Y, 0, 0);
-        }
-        catch
-        {
-            return new Rect(0, 0, 0, 0);
-        }
-    }
 
     private static Rect ComputeStageRect(Rect r0, double hostW, double hostH)
     {

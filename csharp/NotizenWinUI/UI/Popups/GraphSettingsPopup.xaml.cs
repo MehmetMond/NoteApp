@@ -247,6 +247,11 @@ public sealed partial class GraphSettingsPopup : UserControl
             PopupThemeHelper.StyleChipButton(_stepButtons[i].Button, active, _darkMode);
         }
 
+        UpdatePairHighlights();
+    }
+
+    private void UpdatePairHighlights()
+    {
         for (int i = 0; i < _pairButtons.Count; i++)
         {
             bool active = string.Equals(_pairButtons[i].X, _lx, StringComparison.Ordinal)
@@ -261,7 +266,7 @@ public sealed partial class GraphSettingsPopup : UserControl
         _lx = TrimLabel(TxtLx.Text);
         _ly = TrimLabel(TxtLy.Text);
         _lz = TrimLabel(TxtLz.Text);
-        UpdateChipHighlights();
+        UpdatePairHighlights();
         EmitChange();
     }
 

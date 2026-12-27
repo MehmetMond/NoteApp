@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using NotizenWinUI.Models;
 using NotizenWinUI.Storage;
+using NotizenWinUI.UI;
 using Windows.Storage.Pickers;
 using Windows.System;
 using Windows.UI;
@@ -46,7 +47,7 @@ public sealed partial class MainWindow : Window
         _toastTimer.Tick += (_, _) =>
         {
             _toastTimer.Stop();
-            ShellToastBorder.Visibility = Visibility.Collapsed;
+            AnimationHelper.FadeOut(ShellToastBorder, slideY: 6f, durationMs: 140);
         };
 
         _settingsSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
@@ -83,6 +84,7 @@ public sealed partial class MainWindow : Window
                 op.Maximize();
 
             _appWindow.Closing += OnAppWindowClosing;
+            ApplyTitleBarTheme(_settings.DarkMode);
         }
         catch
         {
@@ -144,7 +146,11 @@ public sealed partial class MainWindow : Window
         EditorViewControl.BackRequested += () => _ = CloseEditorAndReturnHomeAsync();
         EditorViewControl.ToggleDarkModeRequested += _ => ToggleDarkMode();
         EditorViewControl.ToggleFullscreenRequested += ToggleFullscreen;
-        EditorViewControl.SettingsChanged += ScheduleSettingsSave;
+        EditorViewControl.SettingsChanged += () =>
+        {
+            _settings = EditorViewControl.Doc.Settings.Clone();
+            ScheduleSettingsSave();
+        };
         EditorViewControl.CustomShapesChanged += shapes =>
         {
             _customShapes = new List<CustomShapeTemplate>(shapes);
@@ -171,8 +177,7 @@ public sealed partial class MainWindow : Window
             List<CanvasItem> items = await _store.LoadPageItemsAsync(fresh.Id);
             List<ImageRecord> images = await _store.LoadImagesForPageAsync(fresh.Id, includeBytes: false);
 
-            HomeViewControl.Visibility = Visibility.Collapsed;
-            EditorViewControl.Visibility = Visibility.Visible;
+            AnimationHelper.AnimatePageCrossfade(EditorViewControl, HomeViewControl, toEditor: true);
             _isEditorOpen = true;
 
             UpdateWindowTitle(fresh.Name);
@@ -205,11 +210,11 @@ public sealed partial class MainWindow : Window
         _navBusy = true;
         try
         {
+            _settings = EditorViewControl.Doc.Settings.Clone();
             string? bookId = await EditorViewControl.CloseAndFlushPageAsync();
             await SaveSettingsSafeAsync();
 
-            EditorViewControl.Visibility = Visibility.Collapsed;
-            HomeViewControl.Visibility = Visibility.Visible;
+            AnimationHelper.AnimatePageCrossfade(HomeViewControl, EditorViewControl, toEditor: false);
             _isEditorOpen = false;
             UpdateWindowTitle(null);
 
@@ -483,8 +488,66 @@ public sealed partial class MainWindow : Window
             ? Color.FromArgb(255, 0x15, 0x16, 0x18)
             : Color.FromArgb(255, 0xF2, 0xF2, 0xEF));
 
+        ApplyTitleBarTheme(darkMode);
         HomeViewControl.ApplyTheme(darkMode);
         EditorViewControl.ApplyTheme(darkMode);
+    }
+
+    private void ApplyTitleBarTheme(bool darkMode)
+    {
+        if (_appWindow == null || !AppWindowTitleBar.IsCustomizationSupported())
+            return;
+
+        try
+        {
+            AppWindowTitleBar tb = _appWindow.TitleBar;
+            if (darkMode)
+            {
+                Color bg = Color.FromArgb(255, 0x18, 0x19, 0x1C);
+                Color fg = Color.FromArgb(255, 0xEC, 0xEC, 0xEC);
+                Color inactiveFg = Color.FromArgb(255, 0x9A, 0x9A, 0xA0);
+                Color hoverBg = Color.FromArgb(255, 0x2A, 0x2B, 0x30);
+                Color pressBg = Color.FromArgb(255, 0x35, 0x37, 0x3E);
+
+                tb.BackgroundColor = bg;
+                tb.ForegroundColor = fg;
+                tb.InactiveBackgroundColor = bg;
+                tb.InactiveForegroundColor = inactiveFg;
+                tb.ButtonBackgroundColor = bg;
+                tb.ButtonForegroundColor = fg;
+                tb.ButtonInactiveBackgroundColor = bg;
+                tb.ButtonInactiveForegroundColor = inactiveFg;
+                tb.ButtonHoverBackgroundColor = hoverBg;
+                tb.ButtonHoverForegroundColor = fg;
+                tb.ButtonPressedBackgroundColor = pressBg;
+                tb.ButtonPressedForegroundColor = fg;
+            }
+            else
+            {
+                Color bg = Color.FromArgb(255, 0xF4, 0xF4, 0xF1);
+                Color fg = Color.FromArgb(255, 0x1F, 0x1F, 0x1F);
+                Color inactiveFg = Color.FromArgb(255, 0x76, 0x76, 0x76);
+                Color hoverBg = Color.FromArgb(255, 0xE6, 0xE6, 0xE2);
+                Color pressBg = Color.FromArgb(255, 0xD8, 0xD8, 0xD3);
+
+                tb.BackgroundColor = bg;
+                tb.ForegroundColor = fg;
+                tb.InactiveBackgroundColor = bg;
+                tb.InactiveForegroundColor = inactiveFg;
+                tb.ButtonBackgroundColor = bg;
+                tb.ButtonForegroundColor = fg;
+                tb.ButtonInactiveBackgroundColor = bg;
+                tb.ButtonInactiveForegroundColor = inactiveFg;
+                tb.ButtonHoverBackgroundColor = hoverBg;
+                tb.ButtonHoverForegroundColor = fg;
+                tb.ButtonPressedBackgroundColor = pressBg;
+                tb.ButtonPressedForegroundColor = fg;
+            }
+        }
+        catch
+        {
+            // TitleBar customization unavailable on older OS shells
+        }
     }
 
     private void ScheduleSettingsSave()
@@ -538,8 +601,10 @@ public sealed partial class MainWindow : Window
 
     private void ShowToast(string message, int durationMs = 2600)
     {
+        bool wasVisible = ShellToastBorder.Visibility == Visibility.Visible;
         TxtShellToast.Text = message;
-        ShellToastBorder.Visibility = Visibility.Visible;
+        if (!wasVisible)
+            AnimationHelper.FadeIn(ShellToastBorder, slideY: 8f, durationMs: 175);
         _toastTimer.Stop();
         if (durationMs > 0)
         {
@@ -609,6 +674,7 @@ public sealed partial class MainWindow : Window
             _settingsSaveTimer.Stop();
             if (_isEditorOpen)
             {
+                _settings = EditorViewControl.Doc.Settings.Clone();
                 await EditorViewControl.FlushBeforeCloseAsync();
             }
             await _store.SaveSettingsAsync(_settings);

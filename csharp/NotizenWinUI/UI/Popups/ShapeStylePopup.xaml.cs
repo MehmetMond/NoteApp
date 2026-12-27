@@ -35,9 +35,10 @@ public sealed partial class ShapeStylePopup : UserControl
     private ShapeFillStyle? _commonFill;
     private bool _showRoundedRow = true;
     private bool _showFillRow = true;
+    private string _dynamicRowsSig = string.Empty;
 
     private float[] _penWidthPresets = [.. AppPalette.PenWidths];
-    private readonly List<(Button Button, string ColorKey)> _colorButtons = new();
+    private readonly List<(Button Button, Border Ring, Border Inner, string ColorKey)> _colorButtons = new();
     private readonly List<(Button Button, Border Dot, float Width)> _widthButtons = new();
 
     public event Action<ShapeStylePatch>? StylePatchRequested;
@@ -45,13 +46,14 @@ public sealed partial class ShapeStylePopup : UserControl
     public ShapeStylePopup()
     {
         InitializeComponent();
-        RebuildDynamicRows();
+        RebuildDynamicRowsIfNeeded(force: true);
         ApplyTheme(false);
     }
 
     /// <summary>
     /// Updates the popup from the currently lasso-selected restylable basic shapes.
-    /// Extracts shared property values across all selected shapes and hides inapplicable rows.
+    /// Extracts shared property values across all selected shapes, hides inapplicable rows cleanly,
+    /// and avoids rebuilding color/width buttons unnecessarily so clicks stay flicker-free.
     /// </summary>
     public void BindSelection(IReadOnlyList<StrokeItem> selectedBasicShapes, AppSettings settings, bool darkMode)
     {
@@ -105,7 +107,7 @@ public sealed partial class ShapeStylePopup : UserControl
         RowRounded.Visibility = _showRoundedRow ? Visibility.Visible : Visibility.Collapsed;
         RowFill.Visibility = _showFillRow ? Visibility.Visible : Visibility.Collapsed;
 
-        RebuildDynamicRows();
+        RebuildDynamicRowsIfNeeded(force: false);
         ApplyTheme(darkMode);
     }
 
@@ -134,18 +136,26 @@ public sealed partial class ShapeStylePopup : UserControl
         UpdateAllSelectionStates();
     }
 
-    private void RebuildDynamicRows()
+    private void RebuildDynamicRowsIfNeeded(bool force)
     {
+        string? extraCustomColor = !string.IsNullOrEmpty(_commonColorKey) &&
+            !AppPalette.Palette.Any(c => string.Equals(c, _commonColorKey, StringComparison.OrdinalIgnoreCase))
+            ? _commonColorKey
+            : null;
+
+        string sig = $"{extraCustomColor ?? string.Empty}|{string.Join(',', _penWidthPresets)}";
+        if (!force && string.Equals(sig, _dynamicRowsSig, StringComparison.Ordinal))
+            return;
+
+        _dynamicRowsSig = sig;
+
         // Color swatches: PALETTE + shared custom color if outside PALETTE
         ColorsPanel.Children.Clear();
         _colorButtons.Clear();
 
         var colors = new List<string>(AppPalette.Palette);
-        if (!string.IsNullOrEmpty(_commonColorKey) &&
-            !colors.Any(c => string.Equals(c, _commonColorKey, StringComparison.OrdinalIgnoreCase)))
-        {
-            colors.Add(_commonColorKey);
-        }
+        if (extraCustomColor != null)
+            colors.Add(extraCustomColor);
 
         for (int i = 0; i < colors.Count; i++)
         {
@@ -184,15 +194,17 @@ public sealed partial class ShapeStylePopup : UserControl
                 Content = ring
             };
             ToolTipService.SetToolTip(btn, string.Equals(key, "ink", StringComparison.OrdinalIgnoreCase) ? "Schwarz / Weiß" : key);
+            PopupThemeHelper.AttachHoverScale(btn, 1.12f);
             btn.Click += (_, _) =>
             {
+                PopupThemeHelper.AnimatePopBounce(btn, 0.76f);
                 _commonColorKey = key;
                 UpdateAllSelectionStates();
                 StylePatchRequested?.Invoke(new ShapeStylePatch { ColorKey = key });
             };
 
             ColorsPanel.Children.Add(btn);
-            _colorButtons.Add((btn, key));
+            _colorButtons.Add((btn, ring, inner, key));
         }
 
         // Width preset dot buttons
@@ -238,25 +250,19 @@ public sealed partial class ShapeStylePopup : UserControl
 
     private void UpdateAllSelectionStates()
     {
-        Color accent = PopupThemeHelper.AccentColor(_darkMode);
-        Color text = PopupThemeHelper.TextColor(_darkMode);
-        Color subtle = PopupThemeHelper.SubtleRingColor(_darkMode);
-        Color transparent = Color.FromArgb(0, 0, 0, 0);
+        var accentBrush = PopupThemeHelper.Brush(PopupThemeHelper.AccentColor(_darkMode));
+        var textBrush = PopupThemeHelper.Brush(PopupThemeHelper.TextColor(_darkMode));
+        var subtleBrush = PopupThemeHelper.Brush(PopupThemeHelper.SubtleRingColor(_darkMode));
+        var transparentBrush = PopupThemeHelper.Brush(Color.FromArgb(0, 0, 0, 0));
 
         // Colors
         for (int i = 0; i < _colorButtons.Count; i++)
         {
             string key = _colorButtons[i].ColorKey;
             bool active = _commonColorKey != null && string.Equals(key, _commonColorKey, StringComparison.OrdinalIgnoreCase);
-            if (_colorButtons[i].Button.Content is Border ring)
-            {
-                ring.BorderBrush = PopupThemeHelper.Brush(active ? accent : transparent);
-                if (ring.Child is Border inner)
-                {
-                    inner.Background = PopupThemeHelper.Brush(AppPalette.ResolveColor(key, _darkMode));
-                    inner.BorderBrush = PopupThemeHelper.Brush(subtle);
-                }
-            }
+            _colorButtons[i].Ring.BorderBrush = active ? accentBrush : transparentBrush;
+            _colorButtons[i].Inner.Background = PopupThemeHelper.Brush(AppPalette.ResolveColor(key, _darkMode));
+            _colorButtons[i].Inner.BorderBrush = subtleBrush;
         }
 
         // Width dots
@@ -264,47 +270,57 @@ public sealed partial class ShapeStylePopup : UserControl
         {
             bool active = _commonWidth.HasValue && MathF.Abs(_widthButtons[i].Width - _commonWidth.Value) < 0.01f;
             PopupThemeHelper.StyleSegmentButton(_widthButtons[i].Button, active, _darkMode);
-            _widthButtons[i].Dot.Background = PopupThemeHelper.Brush(active ? accent : text);
+            _widthButtons[i].Dot.Background = active ? accentBrush : textBrush;
         }
 
         // Kontur
-        StylePathSegment(BtnDashSolid, _commonDash == StrokeDashStyle.Solid, IconDashSolid);
-        StylePathSegment(BtnDashDash, _commonDash == StrokeDashStyle.Dash, IconDashDash);
-        StyleDotsSegment(BtnDashDot, _commonDash == StrokeDashStyle.Dot, IconDot1, IconDot2, IconDot3, IconDot4);
+        StylePathSegment(BtnDashSolid, _commonDash == StrokeDashStyle.Solid, accentBrush, textBrush, IconDashSolid);
+        StylePathSegment(BtnDashDash, _commonDash == StrokeDashStyle.Dash, accentBrush, textBrush, IconDashDash);
+        StyleDotsSegment(BtnDashDot, _commonDash == StrokeDashStyle.Dot, accentBrush, textBrush, IconDot1, IconDot2, IconDot3, IconDot4);
 
         // Kanten
-        StylePathSegment(BtnCornerSharp, _commonRounded == false, IconCornerSharpBg, IconCornerSharpFg);
-        StylePathSegment(BtnCornerRound, _commonRounded == true, IconCornerRoundBg, IconCornerRoundFg);
+        StylePathSegment(BtnCornerSharp, _commonRounded == false, accentBrush, textBrush, IconCornerSharpBg, IconCornerSharpFg);
+        StylePathSegment(BtnCornerRound, _commonRounded == true, accentBrush, textBrush, IconCornerRoundBg, IconCornerRoundFg);
 
         // Sauberkeit
-        StylePathSegment(BtnSlopExact, _commonSloppiness == ShapeSloppiness.Exact, IconSlopExact);
-        StylePathSegment(BtnSlopHand, _commonSloppiness == ShapeSloppiness.HandDrawn, IconSlopHand);
-        StylePathSegment(BtnSlopSketchy, _commonSloppiness == ShapeSloppiness.Sketchy, IconSlopSketchy1, IconSlopSketchy2);
+        StylePathSegment(BtnSlopExact, _commonSloppiness == ShapeSloppiness.Exact, accentBrush, textBrush, IconSlopExact);
+        StylePathSegment(BtnSlopHand, _commonSloppiness == ShapeSloppiness.HandDrawn, accentBrush, textBrush, IconSlopHand);
+        StylePathSegment(BtnSlopSketchy, _commonSloppiness == ShapeSloppiness.Sketchy, accentBrush, textBrush, IconSlopSketchy1, IconSlopSketchy2);
 
         // Füllung
-        StylePathSegment(BtnFillNone, _commonFill == ShapeFillStyle.None, IconFillNone);
-        StylePathSegment(BtnFillHachure, _commonFill == ShapeFillStyle.Hachure, IconFillHachureBox, IconFillHachureLines);
-        StylePathSegment(BtnFillCross, _commonFill == ShapeFillStyle.Cross, IconFillCrossBox, IconFillCrossLines);
+        StylePathSegment(BtnFillNone, _commonFill == ShapeFillStyle.None, accentBrush, textBrush, IconFillNone);
+        StylePathSegment(BtnFillHachure, _commonFill == ShapeFillStyle.Hachure, accentBrush, textBrush, IconFillHachureBox, IconFillHachureLines);
+        StylePathSegment(BtnFillCross, _commonFill == ShapeFillStyle.Cross, accentBrush, textBrush, IconFillCrossBox, IconFillCrossLines);
 
         bool solidActive = _commonFill == ShapeFillStyle.Solid;
         PopupThemeHelper.StyleSegmentButton(BtnFillSolid, solidActive, _darkMode);
-        var solidBrush = PopupThemeHelper.Brush(solidActive ? accent : text);
+        var solidBrush = solidActive ? accentBrush : textBrush;
         IconFillSolidBg.Fill = solidBrush;
         IconFillSolidBox.Stroke = solidBrush;
     }
 
-    private void StylePathSegment(Button btn, bool active, params Microsoft.UI.Xaml.Shapes.Path[] paths)
+    private void StylePathSegment(
+        Button btn,
+        bool active,
+        Microsoft.UI.Xaml.Media.SolidColorBrush accentBrush,
+        Microsoft.UI.Xaml.Media.SolidColorBrush textBrush,
+        params Microsoft.UI.Xaml.Shapes.Path[] paths)
     {
         PopupThemeHelper.StyleSegmentButton(btn, active, _darkMode);
-        var brush = PopupThemeHelper.Brush(active ? PopupThemeHelper.AccentColor(_darkMode) : PopupThemeHelper.TextColor(_darkMode));
+        var brush = active ? accentBrush : textBrush;
         for (int i = 0; i < paths.Length; i++)
             paths[i].Stroke = brush;
     }
 
-    private void StyleDotsSegment(Button btn, bool active, params Ellipse[] dots)
+    private void StyleDotsSegment(
+        Button btn,
+        bool active,
+        Microsoft.UI.Xaml.Media.SolidColorBrush accentBrush,
+        Microsoft.UI.Xaml.Media.SolidColorBrush textBrush,
+        params Ellipse[] dots)
     {
         PopupThemeHelper.StyleSegmentButton(btn, active, _darkMode);
-        var brush = PopupThemeHelper.Brush(active ? PopupThemeHelper.AccentColor(_darkMode) : PopupThemeHelper.TextColor(_darkMode));
+        var brush = active ? accentBrush : textBrush;
         for (int i = 0; i < dots.Length; i++)
             dots[i].Fill = brush;
     }

@@ -8,5 +8,6 @@ RenderingRegressionTests.Register(runner);
 BackupAndStorageTests.Register(runner);
 ShapesAndGraphsTests.Register(runner);
 TapeTextSelectionExportTests.Register(runner);
+SmoothnessAndPerfTests.Register(runner);
 
 return await runner.RunAllAsync();

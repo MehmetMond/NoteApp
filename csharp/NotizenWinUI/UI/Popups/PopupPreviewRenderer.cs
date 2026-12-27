@@ -773,35 +773,80 @@ internal static class PopupPreviewRenderer
             }
             else
             {
-                // Variable-width pen outline matching addPiece in app.js
+                // Variable-width pen outline matching solidPath in app.js (fast joint triangles + circles on sharp turns > 20 deg)
+                float cos20 = MathF.Cos(20f * MathF.PI / 180f);
                 using var pb = new CanvasPathBuilder(creator);
                 pb.SetFilledRegionDetermination(CanvasFilledRegionDetermination.Winding);
-                for (int i = 0; i < pts.Count; i++)
+
+                bool hasPrev = false;
+                float prevUx = 0f, prevUy = 0f;
+
+                static void AddCircle(CanvasPathBuilder builder, float cx, float cy, float radius)
                 {
+                    builder.BeginFigure(cx + radius, cy);
+                    builder.AddArc(new Vector2(cx - radius, cy), radius, radius, 0f, CanvasSweepDirection.Clockwise, CanvasArcSize.Small);
+                    builder.AddArc(new Vector2(cx + radius, cy), radius, radius, 0f, CanvasSweepDirection.Clockwise, CanvasArcSize.Small);
+                    builder.EndFigure(CanvasFigureLoop.Closed);
+                }
+
+                static void AddJointTri(CanvasPathBuilder builder, float cx, float cy, float ax, float ay, float bx, float by)
+                {
+                    if ((ax - cx) * (by - cy) - (ay - cy) * (bx - cx) < 0f)
+                    {
+                        (ax, bx) = (bx, ax);
+                        (ay, by) = (by, ay);
+                    }
+                    builder.BeginFigure(cx, cy);
+                    builder.AddLine(ax, ay);
+                    builder.AddLine(bx, by);
+                    builder.EndFigure(CanvasFigureLoop.Closed);
+                }
+
+                for (int i = 1; i < pts.Count; i++)
+                {
+                    StrokePoint prev = pts[i - 1];
                     StrokePoint cur = pts[i];
-                    float r = MathF.Max(0.3f, w * 0.5f * (0.45f + cur.Pressure * 1.1f));
-                    pb.BeginFigure(cur.X + r, cur.Y);
-                    pb.AddArc(new Vector2(cur.X - r, cur.Y), r, r, 0f, CanvasSweepDirection.Clockwise, CanvasArcSize.Small);
-                    pb.AddArc(new Vector2(cur.X + r, cur.Y), r, r, 0f, CanvasSweepDirection.Clockwise, CanvasArcSize.Small);
+                    float dx = cur.X - prev.X, dy = cur.Y - prev.Y;
+                    float len = MathF.Sqrt(dx * dx + dy * dy);
+                    if (len <= 0.01f) continue;
+
+                    float ux = dx / len, uy = dy / len;
+                    float nx = -uy, ny = ux;
+                    float r0 = MathF.Max(0.3f, w * 0.5f * (0.45f + prev.Pressure * 1.1f));
+                    float r1 = MathF.Max(0.3f, w * 0.5f * (0.45f + cur.Pressure * 1.1f));
+
+                    pb.BeginFigure(prev.X + nx * r0, prev.Y + ny * r0);
+                    pb.AddLine(prev.X - nx * r0, prev.Y - ny * r0);
+                    pb.AddLine(cur.X - nx * r1, cur.Y - ny * r1);
+                    pb.AddLine(cur.X + nx * r1, cur.Y + ny * r1);
                     pb.EndFigure(CanvasFigureLoop.Closed);
 
-                    if (i > 0)
+                    if (hasPrev)
                     {
-                        StrokePoint prev = pts[i - 1];
-                        float dx = cur.X - prev.X, dy = cur.Y - prev.Y;
-                        float len = MathF.Sqrt(dx * dx + dy * dy);
-                        if (len > 0.01f)
+                        if (prevUx * ux + prevUy * uy < cos20)
                         {
-                            float r0 = MathF.Max(0.3f, w * 0.5f * (0.45f + prev.Pressure * 1.1f));
-                            float nx = -dy / len, ny = dx / len;
-                            pb.BeginFigure(prev.X + nx * r0, prev.Y + ny * r0);
-                            pb.AddLine(prev.X - nx * r0, prev.Y - ny * r0);
-                            pb.AddLine(cur.X - nx * r, cur.Y - ny * r);
-                            pb.AddLine(cur.X + nx * r, cur.Y + ny * r);
-                            pb.EndFigure(CanvasFigureLoop.Closed);
+                            AddCircle(pb, prev.X, prev.Y, r0);
+                        }
+                        else
+                        {
+                            float qx = -prevUy, qy = prevUx;
+                            AddJointTri(pb, prev.X, prev.Y, prev.X + qx * r0, prev.Y + qy * r0, prev.X + nx * r0, prev.Y + ny * r0);
+                            AddJointTri(pb, prev.X, prev.Y, prev.X - qx * r0, prev.Y - qy * r0, prev.X - nx * r0, prev.Y - ny * r0);
                         }
                     }
+
+                    prevUx = ux;
+                    prevUy = uy;
+                    hasPrev = true;
                 }
+
+                if (pts.Count > 0)
+                {
+                    AddCircle(pb, pts[0].X, pts[0].Y, MathF.Max(0.3f, w * 0.5f * (0.45f + pts[0].Pressure * 1.1f)));
+                    if (pts.Count > 1)
+                        AddCircle(pb, pts[^1].X, pts[^1].Y, MathF.Max(0.3f, w * 0.5f * (0.45f + pts[^1].Pressure * 1.1f)));
+                }
+
                 using var geo = CanvasGeometry.CreatePath(pb);
                 ds.FillGeometry(geo, color);
             }
@@ -849,39 +894,113 @@ internal static class PopupPreviewRenderer
         ds.Clear(PopupThemeHelper.PaperColor(darkMode));
         if (width < 30f || height < 30f) return;
 
-        const float pad = 16f;
+        const float pad = 10f;
         const float z = 0.6f;
         float w = Math.Clamp(strokeWidth, 1.2f, 6f);
         float x0 = 0f, y0 = 0f;
         float x1 = (width - 2f * pad) / z;
         float y1 = (height - 2f * pad) / z;
         float ox = kind == ShapeKind.Axes3 ? x0 + 0.40f * (x1 - x0)
-            : kind == ShapeKind.Axes2P ? x0 + 20f
+            : kind == ShapeKind.Axes2P ? x0
             : (x0 + x1) * 0.5f;
         float oy = kind == ShapeKind.Axes3 ? y0 + 0.60f * (y1 - y0)
-            : kind == ShapeKind.Axes2P ? y1 - 18f
+            : kind == ShapeKind.Axes2P ? y1
             : (y0 + y1) * 0.5f;
 
         float u = MathF.Max(0.25f, tickStep) * PaperConfig.GridSpacing;
         float th = MathF.Max(4f, w * 1.5f);
         float cap = 10f + w * 2.5f;
-        float labelH = 14f + MathF.Max(0f, w - 2f) * 2f;
+        float labelH = 13f + MathF.Max(0f, w - 2f) * 2.2f;
         float gx = 7f + w;
         float gy = 8f + w;
 
+        using var fmt = new CanvasTextFormat
+        {
+            FontFamily = "Segoe UI",
+            FontSize = labelH * 1.15f,
+            HorizontalAlignment = CanvasHorizontalAlignment.Left,
+            VerticalAlignment = CanvasVerticalAlignment.Top,
+            WordWrapping = CanvasWordWrapping.NoWrap
+        };
+
+        // Pre-measure axis labels so we can auto-fit axes + labels cleanly with zero clipping (matches app.js drawGraphPreview)
+        string sxTrim = (labelX ?? string.Empty).Trim();
+        string syTrim = (labelY ?? string.Empty).Trim();
+        string szTrim = (labelZ ?? string.Empty).Trim();
+
+        (float W, float H) MeasureLabel(string s)
+        {
+            if (s.Length == 0) return (0f, 0f);
+            using var l = new CanvasTextLayout(creator, s, fmt, 600f, 80f);
+            return ((float)l.LayoutBounds.Width, (float)l.LayoutBounds.Height);
+        }
+
+        var mX = MeasureLabel(sxTrim);
+        var mY = MeasureLabel(syTrim);
+        var mZ = MeasureLabel(szTrim);
+
+        // Compute world bounding box of axes + labels
+        float minX = x0, minY = y0, maxX = x1, maxY = y1;
+        if (kind == ShapeKind.Axes3)
+        {
+            float d = MathF.Max(0f, MathF.Min(ox - x0, y1 - oy));
+            minX = MathF.Min(minX, ox - d - gy - mX.W);
+            maxY = MathF.Max(maxY, oy + d + mX.H * 0.5f);
+            if (mY.W > 0f)
+            {
+                maxY = MathF.Max(maxY, oy + MathF.Max(th, cap * HeadW) + gx * 0.6f + mY.H);
+                if (syTrim.Length > 2)
+                    maxX = MathF.Max(maxX, MathF.Max((ox + x1) * 0.5f, ox + th + gx + mY.W * 0.5f) + mY.W * 0.5f);
+            }
+            if (mZ.W > 0f)
+            {
+                if (szTrim.Length <= 2)
+                    minX = MathF.Min(minX, ox - MathF.Max(th, cap * HeadW) - gy - mZ.W);
+                else
+                {
+                    minX = MathF.Min(minX, ox - th - gy - mZ.H);
+                    minY = MathF.Min(minY, MathF.Min((oy + y0) * 0.5f, oy - th - gx - mZ.W * 0.5f) - mZ.W * 0.5f);
+                }
+            }
+        }
+        else
+        {
+            bool pos = kind == ShapeKind.Axes2P;
+            if (mX.W > 0f)
+            {
+                maxY = MathF.Max(maxY, oy + MathF.Max(th, cap * HeadW) + gx * 0.6f + mX.H);
+                if (sxTrim.Length > 2)
+                {
+                    float lo = pos ? ox : ox + th + gx;
+                    float cx = MathF.Max((ox + x1) * 0.5f, lo + mX.W * 0.5f);
+                    maxX = MathF.Max(maxX, cx + mX.W * 0.5f);
+                }
+            }
+            if (mY.W > 0f)
+            {
+                if (syTrim.Length <= 2)
+                    minX = MathF.Min(minX, ox - MathF.Max(th, cap * HeadW) - gy - mY.W);
+                else
+                {
+                    minX = MathF.Min(minX, ox - th - gy - mY.H);
+                    float hi = pos ? oy : oy - th - gx;
+                    float cy = MathF.Min((oy + y0) * 0.5f, hi - mY.W * 0.5f);
+                    minY = MathF.Min(minY, cy - mY.W * 0.5f);
+                }
+            }
+        }
+
+        float bw = MathF.Max(1f, (maxX - minX) + w);
+        float bh = MathF.Max(1f, (maxY - minY) + w);
+        float fitScale = MathF.Min(z, MathF.Min((width - 2f * pad) / bw, (height - 2f * pad) / bh));
+        float txFit = (width - bw * fitScale) * 0.5f - (minX - w * 0.5f) * fitScale;
+        float tyFit = (height - bh * fitScale) * 0.5f - (minY - w * 0.5f) * fitScale;
+
         Matrix3x2 saved = ds.Transform;
-        ds.Transform = Matrix3x2.CreateScale(z) * Matrix3x2.CreateTranslation(pad, pad) * saved;
+        ds.Transform = Matrix3x2.CreateScale(fitScale) * Matrix3x2.CreateTranslation(txFit, tyFit) * saved;
 
         using (ds.CreateLayer(Math.Clamp(opacity, 0.1f, 1f)))
         {
-            using var fmt = new CanvasTextFormat
-            {
-                FontFamily = "Segoe UI",
-                FontSize = labelH * 1.15f,
-                HorizontalAlignment = CanvasHorizontalAlignment.Left,
-                VerticalAlignment = CanvasVerticalAlignment.Top,
-                WordWrapping = CanvasWordWrapping.NoWrap
-            };
 
             float DrawAxis(float ax0, float ay0, float ax1, float ay1)
             {
@@ -896,7 +1015,7 @@ internal static class PopupPreviewRenderer
                 return headLen;
             }
 
-            void DrawLabelX(string txt, float tx, float headLen, bool corner)
+            void DrawLabelX(string? txt, float tx, float headLen, bool corner)
             {
                 string s = (txt ?? string.Empty).Trim();
                 if (s.Length == 0) return;
@@ -915,7 +1034,7 @@ internal static class PopupPreviewRenderer
                 }
             }
 
-            void DrawLabelY(string txt, float ty, float headLen, bool corner)
+            void DrawLabelY(string? txt, float ty, float headLen, bool corner)
             {
                 string s = (txt ?? string.Empty).Trim();
                 if (s.Length == 0) return;

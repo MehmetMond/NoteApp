@@ -22,11 +22,15 @@
                     CornerRadius="14"
                     BorderThickness="1"
                     Padding="12,10,12,12"
+                    Translation="0,0,24"
                     AllowDrop="True"
                     DragOver="CardBorder_DragOver"
                     Drop="CardBorder_Drop"
                     PointerPressed="CardBorder_PointerPressed"
                     RenderTransformOrigin="0,0">
+                <Border.Shadow>
+                    <ThemeShadow/>
+                </Border.Shadow>
                 <Border.RenderTransform>
                     <CompositeTransform x:Name="CardTransform"/>
                 </Border.RenderTransform>
@@ -103,13 +107,18 @@
                                        VerticalAlignment="Center"
                                        IsHitTestVisible="False"/>
 
-                            <!-- Pen hover dot (#ncDot) -->
+                            <!-- Pen hover dot (#ncDot) moved via GPU TranslateTransform (0 layout passes) -->
                             <Canvas x:Name="HoverOverlay" IsHitTestVisible="False">
                                 <Ellipse x:Name="HoverDot"
+                                         Canvas.Left="0" Canvas.Top="0"
                                          Width="6" Height="6"
                                          Opacity="0.5"
                                          Visibility="Collapsed"
-                                         IsHitTestVisible="False"/>
+                                         IsHitTestVisible="False">
+                                    <Ellipse.RenderTransform>
+                                        <TranslateTransform x:Name="HoverDotTransform"/>
+                                    </Ellipse.RenderTransform>
+                                </Ellipse>
                             </Canvas>
 
                             <!-- Top-left tool button (#ncTools) -->
@@ -153,7 +162,15 @@
                                     Margin="4,39,4,4"
                                     Padding="6"
                                     CornerRadius="10"
-                                    BorderThickness="1">
+                                    BorderThickness="1"
+                                    Translation="0,0,16"
+                                    RenderTransformOrigin="0,0">
+                                <Border.Shadow>
+                                    <ThemeShadow/>
+                                </Border.Shadow>
+                                <Border.RenderTransform>
+                                    <CompositeTransform x:Name="PaletteTransform"/>
+                                </Border.RenderTransform>
                                 <ScrollViewer HorizontalScrollBarVisibility="Auto"
                                               VerticalScrollBarVisibility="Auto"
                                               MaxHeight="300"
@@ -322,13 +339,14 @@
             </Border>
         </Canvas>
 
-        <!-- Large centered multi-image viewer lightbox (swipe / arrows / click to close) -->
+        <!-- Large centered multi-image viewer lightbox (swipe / arrows / wheel / click to close) -->
         <Grid x:Name="ImageViewerOverlay"
               Visibility="Collapsed"
               Background="#CC000000"
               ManipulationMode="TranslateX"
               ManipulationCompleted="ImageViewerOverlay_ManipulationCompleted"
-              PointerPressed="ImageViewerOverlay_PointerPressed">
+              PointerPressed="ImageViewerOverlay_PointerPressed"
+              PointerWheelChanged="ImageViewerOverlay_PointerWheelChanged">
 
             <!-- Centered full-res image -->
             <Image x:Name="ViewerImage"
@@ -336,7 +354,12 @@
                    HorizontalAlignment="Center"
                    VerticalAlignment="Center"
                    Margin="64,60,64,48"
-                   PointerPressed="ViewerImage_PointerPressed"/>
+                   RenderTransformOrigin="0.5,0.5"
+                   PointerPressed="ViewerImage_PointerPressed">
+                <Image.RenderTransform>
+                    <CompositeTransform x:Name="ViewerImageTransform"/>
+                </Image.RenderTransform>
+            </Image>
 
             <!-- Top bar: counter, delete, close -->
             <Grid VerticalAlignment="Top" Margin="20,16,20,0">

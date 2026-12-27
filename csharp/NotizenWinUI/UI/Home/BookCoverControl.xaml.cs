@@ -57,7 +57,7 @@ internal static class HomeThemePalette
 
 /// <summary>
 /// Realistic tactile notebook cover control matching NoteApp v1.6.4's bookshelf covers,
-/// mini header cover badge, and dialog live preview.
+/// mini header cover badge, and dialog live preview, with 120Hz Composition hover lift &amp; press feedback.
 /// </summary>
 public sealed partial class BookCoverControl : UserControl
 {
@@ -92,6 +92,10 @@ public sealed partial class BookCoverControl : UserControl
     public static readonly DependencyProperty EnforceAspectRatioProperty =
         DependencyProperty.Register(nameof(EnforceAspectRatio), typeof(bool), typeof(BookCoverControl),
             new PropertyMetadata(true, OnLayoutPropertyChanged));
+
+    public static readonly DependencyProperty ShowPageStackProperty =
+        DependencyProperty.Register(nameof(ShowPageStack), typeof(bool), typeof(BookCoverControl),
+            new PropertyMetadata(true, OnVisualPropertyChanged));
 
     private bool _isHovered;
     private bool _isPressed;
@@ -156,6 +160,23 @@ public sealed partial class BookCoverControl : UserControl
         set => SetValue(EnforceAspectRatioProperty, value);
     }
 
+    /// <summary>Controls visibility of the right-side stacked page edges (hidden inside 3D animation lid).</summary>
+    public bool ShowPageStack
+    {
+        get => (bool)GetValue(ShowPageStackProperty);
+        set => SetValue(ShowPageStackProperty, value);
+    }
+
+    /// <summary>Resets any transient hover/press visual transform (e.g. right before starting book-open flight).</summary>
+    public void ResetHoverState()
+    {
+        _isHovered = false;
+        _isPressed = false;
+        RootContainer.Translation = Vector3.Zero;
+        RootContainer.Scale = Vector3.One;
+        ShadowHoverBorder.Opacity = 0;
+    }
+
     protected override Size MeasureOverride(Size availableSize)
     {
         if (EnforceAspectRatio
@@ -214,17 +235,22 @@ public sealed partial class BookCoverControl : UserControl
         {
             RootContainer.TranslationTransition = new Vector3Transition
             {
-                Duration = TimeSpan.FromMilliseconds(180)
+                Duration = TimeSpan.FromMilliseconds(200)
             };
             RootContainer.ScaleTransition = new Vector3Transition
             {
-                Duration = TimeSpan.FromMilliseconds(140)
+                Duration = TimeSpan.FromMilliseconds(150)
+            };
+            ShadowHoverBorder.OpacityTransition = new ScalarTransition
+            {
+                Duration = TimeSpan.FromMilliseconds(200)
             };
         }
         else
         {
             RootContainer.TranslationTransition = null;
             RootContainer.ScaleTransition = null;
+            ShadowHoverBorder.OpacityTransition = null;
         }
     }
 
@@ -260,7 +286,7 @@ public sealed partial class BookCoverControl : UserControl
             RadiusX = 0.92,
             RadiusY = 0.65
         };
-        sheen.GradientStops.Add(new GradientStop { Color = UiColor.FromArgb(62, 255, 255, 255), Offset = 0.0 });
+        sheen.GradientStops.Add(new GradientStop { Color = UiColor.FromArgb(64, 255, 255, 255), Offset = 0.0 });
         sheen.GradientStops.Add(new GradientStop { Color = UiColor.FromArgb(0, 255, 255, 255), Offset = 0.64 });
         SheenOverlay.Background = sheen;
 
@@ -270,12 +296,13 @@ public sealed partial class BookCoverControl : UserControl
             StartPoint = new Point(0, 0),
             EndPoint = new Point(1, 0)
         };
-        spineBrush.GradientStops.Add(new GradientStop { Color = UiColor.FromArgb(77, 0, 0, 0), Offset = 0.0 });
-        spineBrush.GradientStops.Add(new GradientStop { Color = UiColor.FromArgb(43, 0, 0, 0), Offset = 0.72 });
-        spineBrush.GradientStops.Add(new GradientStop { Color = UiColor.FromArgb(66, 0, 0, 0), Offset = 1.0 });
+        spineBrush.GradientStops.Add(new GradientStop { Color = UiColor.FromArgb(78, 0, 0, 0), Offset = 0.0 });
+        spineBrush.GradientStops.Add(new GradientStop { Color = UiColor.FromArgb(44, 0, 0, 0), Offset = 0.72 });
+        spineBrush.GradientStops.Add(new GradientStop { Color = UiColor.FromArgb(68, 0, 0, 0), Offset = 1.0 });
         SpineFillBorder.Background = spineBrush;
 
         // Stacked page edges on right (fine alternating --page / --page-edge stripes)
+        PageStackBorder.Visibility = ShowPageStack ? Visibility.Visible : Visibility.Collapsed;
         UiColor pg = HomeThemePalette.Page(dark);
         UiColor pe = HomeThemePalette.PageEdge(dark);
         var pageBrush = new LinearGradientBrush
@@ -295,7 +322,7 @@ public sealed partial class BookCoverControl : UserControl
             pageBrush.GradientStops.Add(new GradientStop { Color = pe, Offset = Math.Min(1.0, s2) });
         }
         PageStackBorder.Background = pageBrush;
-        PageStackBorder.BorderBrush = HomeThemePalette.Brush(HomeThemePalette.WithAlpha(pe, 180));
+        PageStackBorder.BorderBrush = HomeThemePalette.Brush(HomeThemePalette.WithAlpha(pe, 185));
 
         // White tactile label + accent underline
         LabelBorder.Background = HomeThemePalette.Brush(HomeThemePalette.Label(dark));
@@ -323,28 +350,24 @@ public sealed partial class BookCoverControl : UserControl
     private void UpdateShadowVisuals()
     {
         bool dark = IsDarkMode;
-        bool lifted = _isHovered && !_isPressed && IsInteractive;
 
         if (IsMini)
         {
-            ShadowOuterBorder.Background = HomeThemePalette.Brush(UiColor.FromArgb(dark ? (byte)110 : (byte)55, 0, 0, 0));
-            ShadowInnerBorder.Background = HomeThemePalette.Brush(UiColor.FromArgb(dark ? (byte)70 : (byte)32, 0, 0, 0));
+            ShadowOuterBorder.Background = HomeThemePalette.Brush(UiColor.FromArgb(dark ? (byte)115 : (byte)52, 0, 0, 0));
+            ShadowInnerBorder.Background = HomeThemePalette.Brush(UiColor.FromArgb(dark ? (byte)72 : (byte)30, 0, 0, 0));
+            ShadowHoverBorder.Visibility = Visibility.Collapsed;
             ShadowOuterBorder.Margin = new Thickness(1, 3, 2, -2);
             ShadowInnerBorder.Margin = new Thickness(0, 1, 2, -1);
             return;
         }
 
-        byte outerA = dark
-            ? (lifted ? (byte)155 : (byte)125)
-            : (lifted ? (byte)64 : (byte)46);
-        byte innerA = dark
-            ? (lifted ? (byte)110 : (byte)85)
-            : (lifted ? (byte)36 : (byte)28);
-
-        ShadowOuterBorder.Background = HomeThemePalette.Brush(UiColor.FromArgb(outerA, 0, 0, 0));
-        ShadowInnerBorder.Background = HomeThemePalette.Brush(UiColor.FromArgb(innerA, 0, 0, 0));
-        ShadowOuterBorder.Margin = lifted ? new Thickness(4, 12, 6, -9) : new Thickness(3, 8, 6, -5);
-        ShadowInnerBorder.Margin = lifted ? new Thickness(2, 5, 5, -3) : new Thickness(1, 3, 5, -1);
+        ShadowHoverBorder.Visibility = Visibility.Visible;
+        ShadowOuterBorder.Background = HomeThemePalette.Brush(UiColor.FromArgb(dark ? (byte)128 : (byte)46, 0, 0, 0));
+        ShadowInnerBorder.Background = HomeThemePalette.Brush(UiColor.FromArgb(dark ? (byte)85 : (byte)28, 0, 0, 0));
+        ShadowHoverBorder.Background = HomeThemePalette.Brush(UiColor.FromArgb(dark ? (byte)115 : (byte)42, 0, 0, 0));
+        ShadowOuterBorder.Margin = new Thickness(3, 9, 6, -6);
+        ShadowInnerBorder.Margin = new Thickness(1, 3, 5, -1);
+        ShadowHoverBorder.Margin = new Thickness(5, 15, 6, -12);
     }
 
     private void UpdateProportionalLayout(double totalW, double totalH)
@@ -352,7 +375,11 @@ public sealed partial class BookCoverControl : UserControl
         if (totalW <= 1 || totalH <= 1) return;
 
         bool mini = IsMini || totalW < 56;
-        double peek = mini ? 3.0 : Math.Clamp(Math.Round(totalW * 0.026), 4.0, 6.0);
+        double peek = !ShowPageStack
+            ? 0.0
+            : mini
+                ? 3.0
+                : Math.Clamp(Math.Round(totalW * 0.026), 4.0, 6.0);
         double coverW = Math.Max(12.0, totalW - peek);
         double coverH = totalH;
 
@@ -368,6 +395,7 @@ public sealed partial class BookCoverControl : UserControl
         GlossBorder.CornerRadius = coverRadius;
         ShadowOuterBorder.CornerRadius = coverRadius;
         ShadowInnerBorder.CornerRadius = coverRadius;
+        ShadowHoverBorder.CornerRadius = coverRadius;
         SpineFillBorder.CornerRadius = new CornerRadius(coverRadius.TopLeft, 0, 0, coverRadius.BottomLeft);
 
         // Page stack peeking out on right
@@ -387,6 +415,8 @@ public sealed partial class BookCoverControl : UserControl
         double bandRight = Math.Max(3.0, Math.Round(coverW * 0.09));
         ElasticBand.Width = bandW;
         ElasticBand.Margin = new Thickness(0, 0, bandRight, 0);
+        ElasticBandShadow.Width = bandW + 4.0;
+        ElasticBandShadow.Margin = new Thickness(0, 0, Math.Max(1.0, bandRight - 2.0), 0);
 
         // White title label at 17% inset horizontally and 17% from top
         double lblInsetX = Math.Round(coverW * 0.17);
@@ -400,6 +430,7 @@ public sealed partial class BookCoverControl : UserControl
         if (mini)
         {
             LabelBorder.Padding = new Thickness(3, 3, 3, 3);
+            LabelStack.Spacing = 2;
             LabelAccentBar.Width = Math.Max(8.0, Math.Round((coverW - 2 * lblInsetX) * 0.55));
             LabelAccentBar.Height = 1.5;
         }
@@ -409,6 +440,7 @@ public sealed partial class BookCoverControl : UserControl
             double padTop = Math.Clamp(Math.Round(coverW * 0.055), 5.0, 13.0);
             double padBot = Math.Clamp(Math.Round(coverW * 0.060), 6.0, 14.0);
             LabelBorder.Padding = new Thickness(padX, padTop, padX, padBot);
+            LabelStack.Spacing = Math.Clamp(Math.Round(coverW * 0.035), 3.0, 7.0);
 
             // Dynamic font scaling matching coverLabel() in app.js
             double baseFont = coverW < 120 ? coverW * 0.102 : coverW * 0.086;
@@ -434,7 +466,6 @@ public sealed partial class BookCoverControl : UserControl
     {
         if (string.IsNullOrWhiteSpace(name)) return 1.0;
 
-        // Approximate em width per character (proportional font average ~0.54 em)
         static double EstimateEm(string s)
         {
             double em = 0;
@@ -508,12 +539,11 @@ public sealed partial class BookCoverControl : UserControl
 
     private void ApplyLiftState()
     {
-        UpdateShadowVisuals();
-
         if (!IsInteractive || !BookAnimationHelper.AnimationsEnabled)
         {
             RootContainer.Translation = Vector3.Zero;
             RootContainer.Scale = Vector3.One;
+            ShadowHoverBorder.Opacity = 0;
             return;
         }
 
@@ -521,16 +551,19 @@ public sealed partial class BookCoverControl : UserControl
         {
             RootContainer.Translation = new Vector3(0f, -2f, 0f);
             RootContainer.Scale = new Vector3(0.985f, 0.985f, 1f);
+            ShadowHoverBorder.Opacity = 0.45f;
         }
         else if (_isHovered)
         {
             RootContainer.Translation = new Vector3(0f, -5f, 0f);
             RootContainer.Scale = Vector3.One;
+            ShadowHoverBorder.Opacity = 1.0f;
         }
         else
         {
             RootContainer.Translation = Vector3.Zero;
             RootContainer.Scale = Vector3.One;
+            ShadowHoverBorder.Opacity = 0;
         }
     }
 }

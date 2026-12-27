@@ -11,6 +11,7 @@ using Microsoft.UI.Xaml.Shapes;
 using NotizenWinUI.Engine;
 using NotizenWinUI.Models;
 using NotizenWinUI.Storage;
+using NotizenWinUI.UI;
 using NotizenWinUI.UI.Popups;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -69,12 +70,22 @@ public sealed partial class EditorView : UserControl
 
     private UIElement? _openAnchoredPopup;
     private FrameworkElement? _anchoredPopupOwner;
+    private Vector2 _anchoredPopupOrigin = new(0.5f, 0f);
 
-    // Live editing state for popups/overlays
+    // Live editing & animation visibility tracking
     private bool _graphEditCommittedInSession;
     private HashSet<string>? _pendingNoteTargetIds;
     private string? _activeTapeBubbleId;
     private Vector2 _pendingPasteWorld;
+    private bool _shapeBarShown;
+    private bool _selBarShown;
+    private bool _shapePopShown;
+    private bool _toastShown;
+    private string _lastZoomText = string.Empty;
+    private string _lastSheetText = string.Empty;
+    private bool _lastHoverEraser;
+    private Color _lastHoverColor;
+    private float _lastHoverRadius = -1f;
 
     // Toolbar dynamic controls
     private Button? _customColorBtn;
@@ -111,6 +122,13 @@ public sealed partial class EditorView : UserControl
         _renderer = new SceneRenderer(ScenePanel, InputSurface, DispatcherQueue);
         WireRendererEvents();
         WirePopupsAndOverlays();
+
+        try
+        {
+            if (Resources["FloatingChromeShadow"] is ThemeShadow shadow)
+                shadow.Receivers.Add(InputSurface);
+        }
+        catch { }
 
         HudArch.Text = RuntimeInformation.ProcessArchitecture.ToString();
         SizeChanged += EditorView_SizeChanged;
@@ -270,17 +288,19 @@ public sealed partial class EditorView : UserControl
         _renderer.ViewChanged += () =>
         {
             UpdateZoomAndSheetCounter();
-            UpdateSelectionOverlays();
+            RepositionSelectionOverlaysFast();
             UpdateCornellButton();
             if (_textOverlay.IsOpen)
                 _textOverlay.UpdateTransform(_renderer.Doc.View);
-            if (TapeBubbleHost.Visibility == Visibility.Visible)
+            if (_activeTapeBubbleId != null && TapeBubbleHost.Visibility == Visibility.Visible)
                 PositionActiveTapeBubble();
             if (_noteCardOverlay.IsOpen && _noteCardOverlay.ActiveNoteItem != null)
                 _noteCardOverlay.UpdateAnchor(WorldRectToScreen(_noteCardOverlay.ActiveNoteItem.Bounds));
             if (_store != null && _renderer.Doc.CurrentPage != null)
                 _store.MarkViewChanged(_renderer.Doc);
         };
+
+        _renderer.HoverCursorChanged += OnHoverCursorChanged;
 
         _renderer.SelectionChanged += () =>
         {
@@ -1518,29 +1538,75 @@ public sealed partial class EditorView : UserControl
         }
     }
 
+    private void OnHoverCursorChanged(Vector2? posDip, float radiusDip, bool isEraser, bool isLasso)
+    {
+        if (!posDip.HasValue || _renderer.SpacePressed || (!isEraser && (isLasso || !_renderer.Doc.ActiveTool.IsInkTool())))
+        {
+            if (HoverCursorDot.Visibility != Visibility.Collapsed)
+                HoverCursorDot.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        float r = isEraser ? AppPalette.EraserRadiusDip : Math.Clamp(radiusDip, 1.8f, 24f);
+        Color targetColor = isEraser
+            ? Color.FromArgb(200, 229, 57, 53)
+            : AppPalette.ResolveColor(_renderer.Doc.ActiveColorKey, _renderer.Doc.DarkMode);
+
+        if (MathF.Abs(r - _lastHoverRadius) > 0.15f)
+        {
+            HoverCursorDot.Width = r * 2.0;
+            HoverCursorDot.Height = r * 2.0;
+            _lastHoverRadius = r;
+        }
+
+        if (isEraser != _lastHoverEraser || targetColor != _lastHoverColor)
+        {
+            _lastHoverEraser = isEraser;
+            _lastHoverColor = targetColor;
+            if (isEraser)
+            {
+                HoverCursorDot.Fill = new SolidColorBrush(Color.FromArgb(26, 229, 57, 53));
+                HoverCursorDot.Stroke = new SolidColorBrush(Color.FromArgb(190, 229, 57, 53));
+            }
+            else
+            {
+                HoverCursorDot.Fill = new SolidColorBrush(Color.FromArgb(115, targetColor.R, targetColor.G, targetColor.B));
+                HoverCursorDot.Stroke = new SolidColorBrush(Color.FromArgb(215, targetColor.R, targetColor.G, targetColor.B));
+            }
+        }
+
+        HoverDotTransform.X = posDip.Value.X - r;
+        HoverDotTransform.Y = posDip.Value.Y - r;
+        if (HoverCursorDot.Visibility != Visibility.Visible)
+            HoverCursorDot.Visibility = Visibility.Visible;
+    }
+
     private void OnTapeMenuRequested(StrokeItem tape)
     {
         CloseAnchoredPopup();
         HidePasteMenu();
 
+        bool wasOpen = _activeTapeBubbleId != null && TapeBubbleHost.Visibility == Visibility.Visible;
         _activeTapeBubbleId = tape.Id;
         _tapeBubblePopup.BindTape(tape, _renderer.Doc.DarkMode);
         TapeBubbleHost.Visibility = Visibility.Visible;
-        PositionActiveTapeBubble();
+        bool placedAbove = PositionActiveTapeBubble();
+        if (!wasOpen)
+            AnimationHelper.PopIn(TapeBubbleHost, new Vector2(0.5f, placedAbove ? 1f : 0f), durationMs: 195);
     }
 
-    private void PositionActiveTapeBubble()
+    private bool PositionActiveTapeBubble()
     {
         if (string.IsNullOrEmpty(_activeTapeBubbleId))
         {
             HideTapeBubble();
-            return;
+            return true;
         }
 
         if (_renderer.Doc.FindItemById(_activeTapeBubbleId) is not StrokeItem tape || !tape.IsTape)
         {
             HideTapeBubble();
-            return;
+            return true;
         }
 
         Rect sr = WorldRectToScreen(tape.Bounds);
@@ -1548,23 +1614,45 @@ public sealed partial class EditorView : UserControl
         double hostH = ActualHeight > 1 ? ActualHeight : 800;
         double top = GetTopSafeInset();
 
-        TapeBubbleHost.Measure(new Size(hostW, hostH));
-        double bw = TapeBubbleHost.DesiredSize.Width > 10 ? TapeBubbleHost.DesiredSize.Width : 280;
-        double bh = TapeBubbleHost.DesiredSize.Height > 10 ? TapeBubbleHost.DesiredSize.Height : 108;
+        double bw = TapeBubbleHost.ActualWidth > 10 ? TapeBubbleHost.ActualWidth : 0;
+        double bh = TapeBubbleHost.ActualHeight > 10 ? TapeBubbleHost.ActualHeight : 0;
+        if (bw < 10 || bh < 10)
+        {
+            TapeBubbleHost.Measure(new Size(hostW, hostH));
+            bw = TapeBubbleHost.DesiredSize.Width > 10 ? TapeBubbleHost.DesiredSize.Width : 280;
+            bh = TapeBubbleHost.DesiredSize.Height > 10 ? TapeBubbleHost.DesiredSize.Height : 108;
+        }
 
         double x = Math.Clamp((sr.Left + sr.Right - bw) * 0.5, 8.0, Math.Max(8.0, hostW - bw - 8.0));
         double y = sr.Top - bh - 12.0;
-        if (y < top) y = sr.Bottom + 12.0;
+        bool placedAbove = true;
+        if (y < top)
+        {
+            y = sr.Bottom + 12.0;
+            placedAbove = false;
+        }
         y = Math.Clamp(y, top, Math.Max(top, hostH - bh - 8.0));
 
         Canvas.SetLeft(TapeBubbleHost, x);
         Canvas.SetTop(TapeBubbleHost, y);
+        return placedAbove;
     }
 
-    private void HideTapeBubble()
+    private void HideTapeBubble(bool immediate = false)
     {
+        bool wasOpen = _activeTapeBubbleId != null || TapeBubbleHost.Visibility == Visibility.Visible;
         _activeTapeBubbleId = null;
-        TapeBubbleHost.Visibility = Visibility.Collapsed;
+        if (!wasOpen) return;
+
+        if (immediate)
+        {
+            AnimationHelper.ResetVisual(TapeBubbleHost);
+            TapeBubbleHost.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            AnimationHelper.PopOut(TapeBubbleHost, new Vector2(0.5f, 1f), durationMs: 115);
+        }
     }
 
     private void OnTextEditorRequested(TextItem? existing, Vector2 worldPos, float? dragWidth)
@@ -1675,9 +1763,22 @@ public sealed partial class EditorView : UserControl
         double y = Math.Clamp(screenPos.Y - bh - 14.0, top, Math.Max(top, hostH - bh - 8.0));
         Canvas.SetLeft(PasteMenuBorder, x);
         Canvas.SetTop(PasteMenuBorder, y);
+        AnimationHelper.PopIn(PasteMenuBorder, new Vector2(0.5f, 1f), durationMs: 185);
     }
 
-    private void HidePasteMenu() => PasteMenuBorder.Visibility = Visibility.Collapsed;
+    private void HidePasteMenu(bool immediate = false)
+    {
+        if (PasteMenuBorder.Visibility != Visibility.Visible) return;
+        if (immediate)
+        {
+            AnimationHelper.ResetVisual(PasteMenuBorder);
+            PasteMenuBorder.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            AnimationHelper.PopOut(PasteMenuBorder, new Vector2(0.5f, 1f), durationMs: 110);
+        }
+    }
 
     private async void BtnPasteHere_Click(object sender, RoutedEventArgs e)
     {
@@ -2089,16 +2190,21 @@ public sealed partial class EditorView : UserControl
 
     private void OpenAnchoredPopup(UIElement popup, FrameworkElement anchor)
     {
-        CloseAnchoredPopup();
+        CloseAnchoredPopup(immediate: true);
         HideTapeBubble();
         HidePasteMenu();
 
         _openAnchoredPopup = popup;
         _anchoredPopupOwner = anchor;
         PopupDismissBackdrop.Visibility = Visibility.Visible;
-        AnchoredPopupCanvas.Children.Add(popup);
+        if (!AnchoredPopupCanvas.Children.Contains(popup))
+            AnchoredPopupCanvas.Children.Add(popup);
 
-        PositionAnchoredPopup(popup, anchor);
+        AnimationHelper.ResetVisual(popup);
+        bool flippedAbove = PositionAnchoredPopup(popup, anchor);
+        _anchoredPopupOrigin = new Vector2(0.5f, flippedAbove ? 1f : 0f);
+        AnimationHelper.PopIn(popup, _anchoredPopupOrigin, durationMs: 210);
+
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_openAnchoredPopup == popup && _anchoredPopupOwner == anchor)
@@ -2106,7 +2212,7 @@ public sealed partial class EditorView : UserControl
         });
     }
 
-    private void PositionAnchoredPopup(UIElement popup, FrameworkElement anchor)
+    private bool PositionAnchoredPopup(UIElement popup, FrameworkElement anchor)
     {
         double hostW = ActualWidth > 1 ? ActualWidth : 1280;
         double hostH = ActualHeight > 1 ? ActualHeight : 800;
@@ -2123,22 +2229,39 @@ public sealed partial class EditorView : UserControl
 
         double x = Math.Clamp(ax + (aw - pw) * 0.5, 10.0, Math.Max(10.0, hostW - pw - 10.0));
         double y = ay + ah + 8.0;
+        bool flippedAbove = false;
         if (y + ph > hostH - 10.0)
+        {
             y = Math.Max(10.0, ay - ph - 8.0);
+            flippedAbove = true;
+        }
 
         Canvas.SetLeft(popup, x);
         Canvas.SetTop(popup, y);
+        return flippedAbove;
     }
 
-    private void CloseAnchoredPopup()
+    private void CloseAnchoredPopup(bool immediate = false)
     {
-        if (_openAnchoredPopup != null)
-        {
-            AnchoredPopupCanvas.Children.Remove(_openAnchoredPopup);
-            _openAnchoredPopup = null;
-            _anchoredPopupOwner = null;
-        }
+        UIElement? closing = _openAnchoredPopup;
+        _openAnchoredPopup = null;
+        _anchoredPopupOwner = null;
         PopupDismissBackdrop.Visibility = Visibility.Collapsed;
+
+        if (closing == null) return;
+
+        if (immediate)
+        {
+            AnimationHelper.ResetVisual(closing);
+            AnchoredPopupCanvas.Children.Remove(closing);
+            return;
+        }
+
+        AnimationHelper.PopOut(closing, _anchoredPopupOrigin, onComplete: () =>
+        {
+            if (_openAnchoredPopup != closing)
+                AnchoredPopupCanvas.Children.Remove(closing);
+        }, durationMs: 120);
     }
 
     private void PopupDismissBackdrop_PointerPressed(object sender, PointerRoutedEventArgs e)
@@ -2149,9 +2272,17 @@ public sealed partial class EditorView : UserControl
 
     private void CloseAllTransientUi(bool commitText, bool commitNote)
     {
-        CloseAnchoredPopup();
-        HideTapeBubble();
-        HidePasteMenu();
+        CloseAnchoredPopup(immediate: true);
+        HideTapeBubble(immediate: true);
+        HidePasteMenu(immediate: true);
+        HoverCursorDot.Visibility = Visibility.Collapsed;
+
+        _selBarShown = false;
+        _shapePopShown = false;
+        AnimationHelper.ResetVisual(SelBar);
+        SelBar.Visibility = Visibility.Collapsed;
+        AnimationHelper.ResetVisual(ShapePopHost);
+        ShapePopHost.Visibility = Visibility.Collapsed;
 
         if (_textOverlay.IsOpen)
         {
@@ -2185,8 +2316,16 @@ public sealed partial class EditorView : UserControl
 
         if (hideSelUi)
         {
-            SelBar.Visibility = Visibility.Collapsed;
-            ShapePopHost.Visibility = Visibility.Collapsed;
+            if (_selBarShown)
+            {
+                _selBarShown = false;
+                AnimationHelper.AnimateBarOut(SelBar, slideY: -4f, durationMs: 110);
+            }
+            if (_shapePopShown)
+            {
+                _shapePopShown = false;
+                AnimationHelper.PopOut(ShapePopHost, new Vector2(0f, 0.25f), durationMs: 115);
+            }
             return;
         }
 
@@ -2199,16 +2338,67 @@ public sealed partial class EditorView : UserControl
         bool canSaveShape = facts.SelectedItems.Any(it => it is StrokeItem s && !s.IsTape && !s.IsNoteMark);
         BtnSelSaveShape.Visibility = canSaveShape ? Visibility.Visible : Visibility.Collapsed;
 
+        bool showShapePop = SelectionEngine.CanShowShapePop(sel, _renderer.Doc.Items, _renderer.Doc.ActiveTool);
+        if (showShapePop)
+        {
+            var basicShapes = new List<StrokeItem>();
+            for (int i = 0; i < facts.SelectedItems.Count; i++)
+                if (facts.SelectedItems[i] is StrokeItem st && SelectionEngine.IsRestylable(st))
+                    basicShapes.Add(st);
+            _shapeStylePopup.BindSelection(basicShapes, _renderer.Doc.Settings, _renderer.Doc.DarkMode);
+        }
+
+        bool animateSelIn = !_selBarShown;
+        _selBarShown = true;
         SelBar.Visibility = Visibility.Visible;
 
+        bool animatePopIn = showShapePop && !_shapePopShown;
+        if (showShapePop)
+        {
+            _shapePopShown = true;
+            ShapePopHost.Visibility = Visibility.Visible;
+        }
+        else if (_shapePopShown)
+        {
+            _shapePopShown = false;
+            AnimationHelper.PopOut(ShapePopHost, new Vector2(0f, 0.25f), durationMs: 115);
+        }
+
+        PositionSelectionOverlaysCore(sel!, showShapePop, measureIfZero: true);
+
+        if (animateSelIn)
+            AnimationHelper.AnimateBarIn(SelBar, slideY: 6f, durationMs: 180);
+        if (animatePopIn)
+            AnimationHelper.PopIn(ShapePopHost, new Vector2(0f, 0.2f), durationMs: 195);
+    }
+
+    /// <summary>
+    /// Fast viewport-only reposition called on 120Hz pan/zoom/wheel without re-running
+    /// SelectionFacts or re-binding ShapeStylePopup!
+    /// </summary>
+    private void RepositionSelectionOverlaysFast()
+    {
+        if (!_selBarShown) return;
+        SelectionState? sel = _renderer.Doc.Selection;
+        if (sel == null || sel.IsEmpty) return;
+        PositionSelectionOverlaysCore(sel, _shapePopShown, measureIfZero: false);
+    }
+
+    private void PositionSelectionOverlaysCore(SelectionState sel, bool positionShapePop, bool measureIfZero)
+    {
         double hostW = ActualWidth > 1 ? ActualWidth : 1280;
         double hostH = ActualHeight > 1 ? ActualHeight : 800;
         double top = GetTopSafeInset();
 
-        Rect sr = WorldRectToScreen(sel!.Bounds);
-        SelBar.Measure(new Size(hostW, hostH));
-        double bw = SelBar.DesiredSize.Width > 10 ? SelBar.DesiredSize.Width : 340;
-        double bh = SelBar.DesiredSize.Height > 10 ? SelBar.DesiredSize.Height : 42;
+        Rect sr = WorldRectToScreen(sel.Bounds);
+        double bw = SelBar.ActualWidth;
+        double bh = SelBar.ActualHeight;
+        if (measureIfZero || bw < 10 || bh < 10)
+        {
+            SelBar.Measure(new Size(hostW, hostH));
+            bw = SelBar.DesiredSize.Width > 10 ? SelBar.DesiredSize.Width : 340;
+            bh = SelBar.DesiredSize.Height > 10 ? SelBar.DesiredSize.Height : 42;
+        }
 
         double x = Math.Clamp((sr.Left + sr.Right - bw) * 0.5, 10.0, Math.Max(10.0, hostW - bw - 10.0));
         double y = sr.Top - bh - 12.0;
@@ -2218,19 +2408,16 @@ public sealed partial class EditorView : UserControl
         Canvas.SetLeft(SelBar, x);
         Canvas.SetTop(SelBar, y);
 
-        // Floating ShapeStylePopup (#shapePop) when manual selection contains ONLY restylable basic shapes
-        if (SelectionEngine.CanShowShapePop(sel, _renderer.Doc.Items, _renderer.Doc.ActiveTool))
+        if (positionShapePop)
         {
-            var basicShapes = new List<StrokeItem>();
-            for (int i = 0; i < facts.SelectedItems.Count; i++)
-                if (facts.SelectedItems[i] is StrokeItem st && SelectionEngine.IsRestylable(st))
-                    basicShapes.Add(st);
-
-            _shapeStylePopup.BindSelection(basicShapes, _renderer.Doc.Settings, _renderer.Doc.DarkMode);
-            ShapePopHost.Visibility = Visibility.Visible;
-            ShapePopHost.Measure(new Size(hostW, hostH));
-            double pw = ShapePopHost.DesiredSize.Width > 10 ? ShapePopHost.DesiredSize.Width : 230;
-            double ph = ShapePopHost.DesiredSize.Height > 10 ? ShapePopHost.DesiredSize.Height : 250;
+            double pw = ShapePopHost.ActualWidth;
+            double ph = ShapePopHost.ActualHeight;
+            if (measureIfZero || pw < 10 || ph < 10)
+            {
+                ShapePopHost.Measure(new Size(hostW, hostH));
+                pw = ShapePopHost.DesiredSize.Width > 10 ? ShapePopHost.DesiredSize.Width : 230;
+                ph = ShapePopHost.DesiredSize.Height > 10 ? ShapePopHost.DesiredSize.Height : 250;
+            }
 
             double px = sr.Right + 14.0;
             if (px + pw > hostW - 10.0) px = sr.Left - pw - 14.0;
@@ -2239,10 +2426,6 @@ public sealed partial class EditorView : UserControl
 
             Canvas.SetLeft(ShapePopHost, px);
             Canvas.SetTop(ShapePopHost, py);
-        }
-        else
-        {
-            ShapePopHost.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -2307,7 +2490,15 @@ public sealed partial class EditorView : UserControl
         for (int i = 0; i < toolButtons.Length; i++)
             toolButtons[i].Background = new SolidColorBrush(toolKinds[i] == tool ? activeBg : transparent);
 
-        ShapeSubBar.Visibility = tool == ToolKind.Shape ? Visibility.Visible : Visibility.Collapsed;
+        bool showShapeBar = tool == ToolKind.Shape;
+        if (showShapeBar != _shapeBarShown)
+        {
+            _shapeBarShown = showShapeBar;
+            if (showShapeBar)
+                AnimationHelper.AnimateBarIn(ShapeSubBar, slideY: -6f, durationMs: 185);
+            else
+                AnimationHelper.AnimateBarOut(ShapeSubBar, slideY: -5f, durationMs: 115);
+        }
         _renderer.TopSafeInsetDip = GetTopSafeInset();
 
         bool fixedPaper = _renderer.Doc.Paper.HasFixedPaper;
@@ -2327,9 +2518,22 @@ public sealed partial class EditorView : UserControl
 
     private void UpdateZoomAndSheetCounter()
     {
-        TxtZoom.Text = $"{Math.Round(_renderer.Doc.View.Zoom * 100f)} %";
+        string zoomText = $"{Math.Round(_renderer.Doc.View.Zoom * 100f)} %";
+        if (!string.Equals(zoomText, _lastZoomText, StringComparison.Ordinal))
+        {
+            _lastZoomText = zoomText;
+            TxtZoom.Text = zoomText;
+        }
+
         if (_renderer.Doc.Paper.HasFixedPaper)
-            TxtSheetCounter.Text = $"{_renderer.CurrentSheetIndex + 1} / {_renderer.Doc.Paper.EffectiveSheetCount}";
+        {
+            string sheetText = $"{_renderer.CurrentSheetIndex + 1} / {_renderer.Doc.Paper.EffectiveSheetCount}";
+            if (!string.Equals(sheetText, _lastSheetText, StringComparison.Ordinal))
+            {
+                _lastSheetText = sheetText;
+                TxtSheetCounter.Text = sheetText;
+            }
+        }
     }
 
     private void UpdateShapeBarVisuals()
@@ -2525,6 +2729,7 @@ public sealed partial class EditorView : UserControl
         BtnSelNote.Foreground = textBrush;
         BtnSelDup.Foreground = textBrush;
         BtnSelSaveShape.Foreground = textBrush;
+        BtnPasteHere.Foreground = textBrush;
 
         // Recolor toolbar & sub-bar SVG icons
         RecolorVectorTree(ToolbarBorder, textBrush);
@@ -2599,7 +2804,7 @@ public sealed partial class EditorView : UserControl
         {
             if (e.Key == VirtualKey.Escape)
             {
-                _noteCardOverlay.Close();
+                _noteCardOverlay.HandleEscapeKey();
                 return true;
             }
             bool ctrlDown = IsControlDown();
@@ -2789,7 +2994,7 @@ public sealed partial class EditorView : UserControl
     private float GetTopSafeInset()
     {
         float barBottom = ToolbarBorder.ActualHeight > 1 ? (float)(ToolbarBorder.ActualHeight + 16.0) : 66f;
-        if (ShapeSubBar.Visibility == Visibility.Visible)
+        if (_shapeBarShown)
             barBottom += ShapeSubBar.ActualHeight > 1 ? (float)(ShapeSubBar.ActualHeight + 10.0) : 54f;
         return barBottom;
     }
@@ -2806,7 +3011,15 @@ public sealed partial class EditorView : UserControl
     private void ShowToast(string message)
     {
         TxtToast.Text = message;
-        ToastBorder.Visibility = Visibility.Visible;
+        if (!_toastShown)
+        {
+            _toastShown = true;
+            AnimationHelper.FadeIn(ToastBorder, slideY: 8f, durationMs: 175);
+        }
+        else
+        {
+            ToastBorder.Visibility = Visibility.Visible;
+        }
 
         if (_toastTimer == null)
         {
@@ -2814,7 +3027,8 @@ public sealed partial class EditorView : UserControl
             _toastTimer.Tick += (_, _) =>
             {
                 _toastTimer.Stop();
-                ToastBorder.Visibility = Visibility.Collapsed;
+                _toastShown = false;
+                AnimationHelper.FadeOut(ToastBorder, slideY: 6f, durationMs: 140);
             };
         }
         _toastTimer.Stop();

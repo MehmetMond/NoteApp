@@ -1,3 +1,4 @@
+using System.Numerics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -9,13 +10,13 @@ namespace NotizenWinUI.UI.Home;
 
 /// <summary>
 /// NoteApp v1.6.4 New / Edit Book dialog featuring a live tactile <see cref="BookCoverControl"/> preview,
-/// title input, and 9-color <see cref="BookCoverPalette"/> swatch picker.
+/// title input, and 9-color <see cref="BookCoverPalette"/> swatch picker with smooth hover feedback.
 /// </summary>
 public sealed partial class BookEditDialog : ContentDialog
 {
     private readonly string _fallbackName;
     private readonly bool _darkMode;
-    private readonly List<(string ColorKey, Button Button, Border Ring, FontIcon Check)> _swatches = new();
+    private readonly List<(string ColorKey, Button Button, Border Ring, Border Circle, FontIcon Check)> _swatches = new();
 
     private string _selectedColorKey = BookCoverPalette.DefaultColorKey;
 
@@ -54,6 +55,12 @@ public sealed partial class BookEditDialog : ContentDialog
         PrimaryButtonClick += OnPrimaryButtonClick;
     }
 
+    /// <summary>Live preview cover element (used to capture start bounds for the new-book flight animation).</summary>
+    public UIElement CoverPreviewElement => PreviewCover;
+
+    /// <summary>Raised right before the dialog closes on confirm while the visual tree is still live.</summary>
+    public event Action<UIElement>? BeforeConfirmClose;
+
     /// <summary>Final trimmed book title (falls back to initial name or "Neues Buch").</summary>
     public string BookName { get; private set; } = BookCoverPalette.DefaultBookName;
 
@@ -71,6 +78,7 @@ public sealed partial class BookEditDialog : ContentDialog
 
     private void OnPrimaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
+        BeforeConfirmClose?.Invoke(PreviewCover);
         string trimmed = (NameInput.Text ?? string.Empty).Trim();
         BookName = string.IsNullOrEmpty(trimmed) ? _fallbackName : trimmed;
         IsConfirmed = true;
@@ -94,6 +102,9 @@ public sealed partial class BookEditDialog : ContentDialog
             SwatchesGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         for (int r = 0; r < rows; r++)
             SwatchesGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        bool animateHover = BookAnimationHelper.AnimationsEnabled;
+        UiColor clear = UiColor.FromArgb(0, 0, 0, 0);
 
         for (int i = 0; i < BookCoverPalette.All.Count; i++)
         {
@@ -126,8 +137,11 @@ public sealed partial class BookEditDialog : ContentDialog
                 Background = gradient,
                 BorderThickness = new Thickness(1),
                 BorderBrush = HomeThemePalette.Brush(UiColor.FromArgb(36, 0, 0, 0)),
+                CenterPoint = new Vector3(18f, 18f, 0f),
                 Child = check
             };
+            if (animateHover)
+                circle.ScaleTransition = new Vector3Transition { Duration = TimeSpan.FromMilliseconds(140) };
 
             var ring = new Border
             {
@@ -136,7 +150,7 @@ public sealed partial class BookEditDialog : ContentDialog
                 CornerRadius = new CornerRadius(22),
                 Padding = new Thickness(2),
                 BorderThickness = new Thickness(2),
-                BorderBrush = HomeThemePalette.Brush(UiColor.FromArgb(0, 0, 0, 0)),
+                BorderBrush = HomeThemePalette.Brush(clear),
                 Child = circle
             };
 
@@ -146,18 +160,35 @@ public sealed partial class BookEditDialog : ContentDialog
                 Height = 44,
                 Padding = new Thickness(0),
                 CornerRadius = new CornerRadius(22),
-                Background = HomeThemePalette.Brush(UiColor.FromArgb(0, 0, 0, 0)),
+                Background = HomeThemePalette.Brush(clear),
                 BorderThickness = new Thickness(0),
                 Content = ring,
                 Tag = color.Key
             };
+            btn.Resources["ButtonBackground"] = HomeThemePalette.Brush(clear);
+            btn.Resources["ButtonBackgroundPointerOver"] = HomeThemePalette.Brush(clear);
+            btn.Resources["ButtonBackgroundPressed"] = HomeThemePalette.Brush(clear);
+
+            btn.PointerEntered += (_, _) =>
+            {
+                if (BookAnimationHelper.AnimationsEnabled)
+                    circle.Scale = new Vector3(1.08f, 1.08f, 1f);
+            };
+            btn.PointerExited += (_, _) => circle.Scale = Vector3.One;
+            btn.PointerPressed += (_, _) =>
+            {
+                if (BookAnimationHelper.AnimationsEnabled)
+                    circle.Scale = new Vector3(0.95f, 0.95f, 1f);
+            };
+            btn.PointerReleased += (_, _) => circle.Scale = Vector3.One;
+
             ToolTipService.SetToolTip(btn, color.DisplayName);
             btn.Click += SwatchButton_Click;
 
             Grid.SetRow(btn, i / cols);
             Grid.SetColumn(btn, i % cols);
             SwatchesGrid.Children.Add(btn);
-            _swatches.Add((color.Key, btn, ring, check));
+            _swatches.Add((color.Key, btn, ring, circle, check));
         }
 
         UpdateSwatchSelection();
@@ -178,7 +209,7 @@ public sealed partial class BookEditDialog : ContentDialog
         UiColor accent = HomeThemePalette.Accent(_darkMode);
         UiColor transparent = UiColor.FromArgb(0, 0, 0, 0);
 
-        foreach (var (key, _, ring, check) in _swatches)
+        foreach (var (key, _, ring, _, check) in _swatches)
         {
             bool selected = string.Equals(key, _selectedColorKey, StringComparison.Ordinal);
             ring.BorderBrush = HomeThemePalette.Brush(selected ? accent : transparent);
@@ -199,6 +230,18 @@ public sealed partial class BookEditDialog : ContentDialog
         RequestedTheme = _darkMode ? ElementTheme.Dark : ElementTheme.Light;
         Background = HomeThemePalette.Brush(HomeThemePalette.Panel(_darkMode));
         BorderBrush = HomeThemePalette.Brush(HomeThemePalette.Border(_darkMode));
+
+        UiColor accent = HomeThemePalette.Accent(_darkMode);
+        UiColor accentHover = HomeThemePalette.Mix(accent, UiColor.FromArgb(255, 255, 255, 255), 0.90);
+        UiColor accentPressed = HomeThemePalette.Mix(accent, UiColor.FromArgb(255, 0, 0, 0), 0.88);
+        UiColor white = UiColor.FromArgb(255, 255, 255, 255);
+        Resources["AccentButtonBackground"] = HomeThemePalette.Brush(accent);
+        Resources["AccentButtonBackgroundPointerOver"] = HomeThemePalette.Brush(accentHover);
+        Resources["AccentButtonBackgroundPressed"] = HomeThemePalette.Brush(accentPressed);
+        Resources["AccentButtonForeground"] = HomeThemePalette.Brush(white);
+        Resources["AccentButtonForegroundPointerOver"] = HomeThemePalette.Brush(white);
+        Resources["AccentButtonForegroundPressed"] = HomeThemePalette.Brush(white);
+
         NameLabel.Foreground = HomeThemePalette.Brush(HomeThemePalette.Muted(_darkMode));
         ColorLabel.Foreground = HomeThemePalette.Brush(HomeThemePalette.Muted(_darkMode));
         PreviewCover.IsDarkMode = _darkMode;

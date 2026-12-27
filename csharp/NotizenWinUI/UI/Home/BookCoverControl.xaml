@@ -12,14 +12,21 @@
           PointerReleased="RootContainer_PointerReleased"
           PointerCaptureLost="RootContainer_PointerCaptureLost">
 
-        <!-- Soft tactile shadow beneath cover -->
+        <!-- Resting 2-layer tactile shadow beneath cover -->
         <Border x:Name="ShadowOuterBorder"
-                Margin="3,8,6,-5"
+                Margin="3,9,6,-6"
                 CornerRadius="4,12,12,4"
                 IsHitTestVisible="False" />
         <Border x:Name="ShadowInnerBorder"
                 Margin="1,3,5,-1"
                 CornerRadius="4,12,12,4"
+                IsHitTestVisible="False" />
+
+        <!-- GPU-animated deeper lift shadow (opacity smoothly transitions on hover) -->
+        <Border x:Name="ShadowHoverBorder"
+                Margin="5,15,6,-12"
+                CornerRadius="4,12,12,4"
+                Opacity="0"
                 IsHitTestVisible="False" />
 
         <!-- Stacked page edges peeking out on the right -->
@@ -58,18 +65,33 @@
                 <Border x:Name="SpineCreaseShadow"
                         HorizontalAlignment="Left"
                         VerticalAlignment="Stretch"
-                        Width="3"
+                        Width="4"
                         Margin="24,0,0,0"
                         IsHitTestVisible="False">
                     <Border.Background>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                            <GradientStop Color="#38000000" Offset="0" />
+                            <GradientStop Color="#3B000000" Offset="0" />
                             <GradientStop Color="#00000000" Offset="1" />
                         </LinearGradientBrush>
                     </Border.Background>
                 </Border>
 
                 <!-- Vertical elastic closure band near right edge -->
+                <Border x:Name="ElasticBandShadow"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Stretch"
+                        Width="12"
+                        Margin="0,0,14,0"
+                        IsHitTestVisible="False">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                            <GradientStop Color="#00000000" Offset="0" />
+                            <GradientStop Color="#33000000" Offset="0.25" />
+                            <GradientStop Color="#33000000" Offset="0.75" />
+                            <GradientStop Color="#00000000" Offset="1" />
+                        </LinearGradientBrush>
+                    </Border.Background>
+                </Border>
                 <Border x:Name="ElasticBand"
                         HorizontalAlignment="Right"
                         VerticalAlignment="Stretch"
@@ -91,7 +113,7 @@
                         HorizontalAlignment="Stretch"
                         Margin="31,36,31,0"
                         CornerRadius="6"
-                        Background="#38000000"
+                        Background="#42000000"
                         IsHitTestVisible="False" />
                 <Border x:Name="LabelBorder"
                         VerticalAlignment="Top"
@@ -100,9 +122,9 @@
                         Padding="8,10,8,11"
                         CornerRadius="6"
                         BorderThickness="1"
-                        BorderBrush="#0F000000"
+                        BorderBrush="#12000000"
                         IsHitTestVisible="False">
-                    <StackPanel Spacing="6" HorizontalAlignment="Stretch">
+                    <StackPanel x:Name="LabelStack" Spacing="6" HorizontalAlignment="Stretch">
                         <TextBlock x:Name="LabelText"
                                    Foreground="#2A2A2E"
                                    FontWeight="SemiBold"
@@ -129,9 +151,9 @@
                         Margin="30,0,12,12"
                         Padding="8,3"
                         CornerRadius="10"
-                        Background="#59000000"
+                        Background="#5C000000"
                         BorderThickness="1"
-                        BorderBrush="#29FFFFFF"
+                        BorderBrush="#2EFFFFFF"
                         Visibility="Collapsed"
                         IsHitTestVisible="False">
                     <TextBlock x:Name="PageBadgeText"
@@ -144,13 +166,13 @@
                 <Border x:Name="GlossBorder"
                         CornerRadius="4,12,12,4"
                         BorderThickness="1"
-                        BorderBrush="#1A000000"
+                        BorderBrush="#1C000000"
                         IsHitTestVisible="False" />
                 <Border x:Name="TopHighlightBorder"
                         VerticalAlignment="Top"
                         Height="1"
                         Margin="4,1,12,0"
-                        Background="#38FFFFFF"
+                        Background="#3BFFFFFF"
                         IsHitTestVisible="False" />
             </Grid>
         </Border>

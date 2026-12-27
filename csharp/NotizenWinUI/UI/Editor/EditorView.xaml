@@ -7,6 +7,8 @@
     IsTabStop="True">
 
     <UserControl.Resources>
+        <ThemeShadow x:Key="FloatingChromeShadow"/>
+
         <Style x:Key="ToolbarIconBtnStyle" TargetType="Button">
             <Setter Property="Width" Value="38"/>
             <Setter Property="Height" Value="38"/>
@@ -62,6 +64,18 @@
               DragOver="InputSurface_DragOver"
               Drop="InputSurface_Drop"/>
 
+        <!-- 2b. Zero-Redraw Hardware-Composited Pen Hover Dot (0 GPU SwapChain blits while hovering at 240Hz!) -->
+        <Ellipse x:Name="HoverCursorDot"
+                 Visibility="Collapsed"
+                 IsHitTestVisible="False"
+                 HorizontalAlignment="Left"
+                 VerticalAlignment="Top"
+                 StrokeThickness="1.15">
+            <Ellipse.RenderTransform>
+                <TranslateTransform x:Name="HoverDotTransform"/>
+            </Ellipse.RenderTransform>
+        </Ellipse>
+
         <!-- 3. Canvas-aligned Dynamic Overlays (Cornell button, Inline Text Editor, Selection Bar, ShapePop, TapeBubble, PasteMenu) -->
         <Canvas x:Name="CanvasOverlayLayer">
 
@@ -72,6 +86,8 @@
                     Padding="10,0,12,0"
                     CornerRadius="16"
                     BorderThickness="1"
+                    Shadow="{StaticResource FloatingChromeShadow}"
+                    Translation="0,0,16"
                     Click="BtnCornell_Click"
                     ToolTipService.ToolTip="Notizen unscharf machen: mit den Stichworten links abfragen">
                 <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -94,7 +110,9 @@
                     CornerRadius="13"
                     BorderThickness="1"
                     Background="#232427"
-                    BorderBrush="#36383C">
+                    BorderBrush="#36383C"
+                    Shadow="{StaticResource FloatingChromeShadow}"
+                    Translation="0,0,22">
                 <StackPanel Orientation="Horizontal" Spacing="2">
                     <Button x:Name="BtnSelColor" Content="Farbe übernehmen" Style="{StaticResource SelBarBtnStyle}" Click="BtnSelColor_Click"/>
                     <Button x:Name="BtnSelSize" Content="Dicke übernehmen" Style="{StaticResource SelBarBtnStyle}" Click="BtnSelSize_Click"/>
@@ -119,7 +137,9 @@
                     CornerRadius="12"
                     BorderThickness="1"
                     Background="#232427"
-                    BorderBrush="#36383C">
+                    BorderBrush="#36383C"
+                    Shadow="{StaticResource FloatingChromeShadow}"
+                    Translation="0,0,22">
                 <Button x:Name="BtnPasteHere"
                         Height="34"
                         Padding="12,0"
@@ -144,10 +164,12 @@
                 HorizontalAlignment="Stretch"
                 Margin="10,10,10,0"
                 Padding="8,5"
-                CornerRadius="16"
+                CornerRadius="15"
                 BorderThickness="1"
                 Background="#232427"
-                BorderBrush="#36383C">
+                BorderBrush="#36383C"
+                Shadow="{StaticResource FloatingChromeShadow}"
+                Translation="0,0,20">
             <ScrollViewer HorizontalScrollMode="Auto"
                           HorizontalScrollBarVisibility="Hidden"
                           VerticalScrollMode="Disabled"
@@ -446,12 +468,14 @@
                 Visibility="Collapsed"
                 VerticalAlignment="Top"
                 HorizontalAlignment="Left"
-                Margin="14,68,14,0"
+                Margin="14,66,14,0"
                 Padding="6,5"
-                CornerRadius="14"
+                CornerRadius="13"
                 BorderThickness="1"
                 Background="#232427"
-                BorderBrush="#36383C">
+                BorderBrush="#36383C"
+                Shadow="{StaticResource FloatingChromeShadow}"
+                Translation="0,0,18">
             <ScrollViewer HorizontalScrollMode="Auto"
                           HorizontalScrollBarVisibility="Hidden"
                           VerticalScrollMode="Disabled"
@@ -677,6 +701,8 @@
                 Background="#E61E2026"
                 BorderBrush="#454854"
                 BorderThickness="1"
+                Shadow="{StaticResource FloatingChromeShadow}"
+                Translation="0,0,24"
                 IsHitTestVisible="False">
             <TextBlock x:Name="TxtToast" FontSize="12.5" Foreground="White"/>
         </Border>

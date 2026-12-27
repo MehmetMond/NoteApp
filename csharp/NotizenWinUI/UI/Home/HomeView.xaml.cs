@@ -182,10 +182,11 @@ public sealed class AspectRatioBox : ContentControl
 }
 
 /// <summary>
-/// 1:1 NoteApp v1.6.4 Startseite (Bookshelf + Inside-Book Page Grid + Dialogs + 3D Book Transitions).
+/// 1:1 NoteApp v1.6.4 Startseite (Bookshelf + Inside-Book Page Grid + Dialogs + Silky 3D Book Transitions).
 /// </summary>
 public sealed partial class HomeView : UserControl
 {
+    private const string AddBookTileKey = "__add_book__";
     private static readonly CultureInfo GermanCulture = CultureInfo.GetCultureInfo("de-DE");
 
     private List<BookEntry> _books = new();
@@ -199,16 +200,26 @@ public sealed partial class HomeView : UserControl
     private double _shelfScrollOffset;
     private int _renderGeneration;
 
+    // Pending New-Book flight state captured right before BookEditDialog closes
+    private HashSet<string>? _pendingNewBookExistingIds;
+    private Rect? _pendingNewBookSourceRect;
+    private Dictionary<string, Point>? _pendingFlipPositions;
+    private DateTimeOffset _pendingNewBookStamp;
+
     private readonly Dictionary<string, BookCoverControl> _bookCoverMap = new(StringComparer.Ordinal);
     private readonly Dictionary<string, FrameworkElement> _bookTileMap = new(StringComparer.Ordinal);
-    private readonly Dictionary<(string PageId, long UpdatedMs, int SourceLen), BitmapImage> _thumbCache = new();
+    private readonly Dictionary<string, FrameworkElement> _bookCaptionMap = new(StringComparer.Ordinal);
+    private FrameworkElement? _addBookTileElement;
+
+    // Thumbnail cache keyed with file last-write timestamp so returning from Editor NEVER shows stale images
+    private readonly Dictionary<(string PageId, long UpdatedMs, int SourceLen, long VersionStamp), BitmapImage> _thumbCache = new();
 
     public HomeView()
     {
         InitializeComponent();
         SizeChanged += OnHomeSizeChanged;
         Unloaded += (_, _) => BookAnimationHelper.CancelActive();
-        ApplyTheme(false);
+        ApplyThemeCore(false, reRender: false);
     }
 
     // ---------- Public Events ----------
@@ -238,6 +249,8 @@ public sealed partial class HomeView : UserControl
 
     /// <summary>
     /// Binds the current library snapshot (books, pages, and user settings) and refreshes the active view.
+    /// Automatically invalidates stale thumbnails and triggers the New-Book flight transition when a
+    /// book was just created from the dialog.
     /// </summary>
     public void BindLibrary(
         IReadOnlyList<BookEntry> books,
@@ -248,14 +261,66 @@ public sealed partial class HomeView : UserControl
         _pages = pages != null ? new List<PageIndexEntry>(pages) : new List<PageIndexEntry>();
         _settings = settings ?? new AppSettings();
 
+        PruneStaleThumbnails(_pages);
+
         if (_settings.DarkMode != _isDarkMode)
             ApplyThemeCore(_settings.DarkMode, reRender: false);
 
-        // If the currently open book was deleted, return cleanly to the shelf
+        // If the currently open book was deleted, cancel any stale animation and return cleanly to the shelf
         if (_activeBookId != null && !_books.Exists(b => string.Equals(b.Id, _activeBookId, StringComparison.Ordinal)))
+        {
+            BookAnimationHelper.CancelActive();
+            _isAnimating = false;
             _activeBookId = null;
+        }
+
+        // Detect a newly created book right after BookEditDialog confirmed on the shelf
+        BookEntry? newlyCreatedBook = null;
+        Rect? sourceRect = null;
+        Dictionary<string, Point>? flipPositions = null;
+
+        if (_pendingNewBookExistingIds != null)
+        {
+            bool fresh = (DateTimeOffset.UtcNow - _pendingNewBookStamp).TotalSeconds < 4.0;
+            if (fresh && _activeBookId == null)
+            {
+                for (int i = _books.Count - 1; i >= 0; i--)
+                {
+                    if (!_pendingNewBookExistingIds.Contains(_books[i].Id))
+                    {
+                        newlyCreatedBook = _books[i];
+                        sourceRect = _pendingNewBookSourceRect;
+                        flipPositions = _pendingFlipPositions;
+                        break;
+                    }
+                }
+            }
+
+            ClearPendingNewBookState();
+        }
 
         RenderCurrentView(animateEntrance: false);
+
+        if (newlyCreatedBook != null)
+            _ = RunNewBookFlightAndOpenAsync(newlyCreatedBook, sourceRect, flipPositions);
+    }
+
+    /// <summary>
+    /// Explicitly plays the New-Book shelf flight + auto-open transition for <paramref name="bookId"/>.
+    /// </summary>
+    public void AnimateNewBook(string bookId, Rect? fromRect = null)
+    {
+        if (string.IsNullOrEmpty(bookId) || _isAnimating) return;
+        BookEntry? book = _books.Find(b => string.Equals(b.Id, bookId, StringComparison.Ordinal));
+        if (book == null) return;
+
+        if (_activeBookId != null)
+        {
+            _activeBookId = null;
+            RenderCurrentView(animateEntrance: false);
+        }
+
+        _ = RunNewBookFlightAndOpenAsync(book, fromRect, flipPositions: null);
     }
 
     /// <summary>
@@ -340,15 +405,19 @@ public sealed partial class HomeView : UserControl
         UiColor border = HomeThemePalette.Border(darkMode);
         UiColor accent = HomeThemePalette.Accent(darkMode);
         UiColor hover = HomeThemePalette.Hover(darkMode);
+        UiColor subtleShadow = UiColor.FromArgb(darkMode ? (byte)95 : (byte)22, 0, 0, 0);
+        UiColor accentShadow = HomeThemePalette.WithAlpha(accent, darkMode ? (byte)75 : (byte)85);
 
         RootGrid.Background = HomeThemePalette.Brush(bg);
+        HomeContentRoot.Background = HomeThemePalette.Brush(bg);
 
         ShelfTitleText.Foreground = HomeThemePalette.Brush(text);
         ShelfSubtitleText.Foreground = HomeThemePalette.Brush(muted);
         BookTitleText.Foreground = HomeThemePalette.Brush(text);
         BookSubtitleText.Foreground = HomeThemePalette.Brush(muted);
 
-        // Back circular button
+        // Back circular button + shadow
+        BackBtnShadow.Background = HomeThemePalette.Brush(subtleShadow);
         StyleSurfaceButton(BackToShelfButton, panel, hover, border, text);
         BackToShelfIcon.Foreground = HomeThemePalette.Brush(text);
 
@@ -356,7 +425,8 @@ public sealed partial class HomeView : UserControl
         StyleTransparentIconButton(BookHeaderMenuButton, hover, muted, text);
         BookHeaderMenuIcon.Foreground = HomeThemePalette.Brush(muted);
 
-        // Segmented utility bar
+        // Segmented utility bar + shadow
+        ActionSegmentShadow.Background = HomeThemePalette.Brush(subtleShadow);
         ActionSegmentBorder.Background = HomeThemePalette.Brush(panel);
         ActionSegmentBorder.BorderBrush = HomeThemePalette.Brush(border);
         ActionDivider1.Background = HomeThemePalette.Brush(border);
@@ -374,7 +444,9 @@ public sealed partial class HomeView : UserControl
         RestoreIcon.Foreground = HomeThemePalette.Brush(text);
         RestoreLabel.Foreground = HomeThemePalette.Brush(text);
 
-        // Primary CTA buttons
+        // Primary CTA buttons + soft accent glow shadow
+        NewBookShadow.Background = HomeThemePalette.Brush(accentShadow);
+        NewPageShadow.Background = HomeThemePalette.Brush(accentShadow);
         StylePrimaryButton(NewBookButton, accent);
         StylePrimaryButton(NewPageButton, accent);
 
@@ -386,7 +458,7 @@ public sealed partial class HomeView : UserControl
             RenderCurrentView(animateEntrance: false);
     }
 
-    // ---------- Animated Book Open / Close ----------
+    // ---------- Animated Book Open / Close / New Book Flight ----------
 
     private async Task RunOpenBookAnimatedAsync(BookEntry book, BookCoverControl sourceCover)
     {
@@ -395,6 +467,7 @@ public sealed partial class HomeView : UserControl
         {
             await BookAnimationHelper.AnimateBookOpenAsync(
                 FxOverlayCanvas,
+                HomeContentRoot,
                 sourceCover,
                 book,
                 _isDarkMode,
@@ -428,6 +501,7 @@ public sealed partial class HomeView : UserControl
         {
             await BookAnimationHelper.AnimateBookCloseAsync(
                 FxOverlayCanvas,
+                HomeContentRoot,
                 closingBook,
                 _isDarkMode,
                 switchToShelfView: () =>
@@ -437,6 +511,8 @@ public sealed partial class HomeView : UserControl
                     RestoreShelfScroll();
                 },
                 findTargetCover: id => _bookCoverMap.TryGetValue(id, out BookCoverControl? ctrl) ? ctrl : null,
+                findTargetCaption: id => _bookCaptionMap.TryGetValue(id, out FrameworkElement? cap) ? cap : null,
+                ensureTargetVisible: EnsureShelfElementVisible,
                 headerElement: HeaderGrid,
                 getOtherShelfElements: () =>
                 {
@@ -456,10 +532,136 @@ public sealed partial class HomeView : UserControl
         }
     }
 
+    private async Task RunNewBookFlightAndOpenAsync(
+        BookEntry newBook,
+        Rect? fromRect,
+        Dictionary<string, Point>? flipPositions)
+    {
+        if (!BookAnimationHelper.AnimationsEnabled || ActualWidth < 100 || ActualHeight < 100)
+        {
+            _activeBookId = newBook.Id;
+            RenderCurrentView(animateEntrance: false);
+            MainScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
+            return;
+        }
+
+        if (!_bookCoverMap.TryGetValue(newBook.Id, out BookCoverControl? targetCover))
+        {
+            _activeBookId = newBook.Id;
+            RenderCurrentView(animateEntrance: false);
+            return;
+        }
+
+        _isAnimating = true;
+        try
+        {
+            UpdateLayout();
+            EnsureShelfElementVisible(targetCover);
+            UpdateLayout();
+
+            var flipSiblings = new List<(UIElement Element, Point OldOffset)>();
+            if (flipPositions != null)
+            {
+                foreach (var kv in _bookTileMap)
+                {
+                    if (!string.Equals(kv.Key, newBook.Id, StringComparison.Ordinal)
+                        && flipPositions.TryGetValue(kv.Key, out Point oldPt))
+                    {
+                        flipSiblings.Add((kv.Value, oldPt));
+                    }
+                }
+                if (_addBookTileElement != null && flipPositions.TryGetValue(AddBookTileKey, out Point oldAddPt))
+                    flipSiblings.Add((_addBookTileElement, oldAddPt));
+            }
+
+            _bookCaptionMap.TryGetValue(newBook.Id, out FrameworkElement? targetCaption);
+
+            await BookAnimationHelper.AnimateNewBookAsync(
+                FxOverlayCanvas,
+                newBook,
+                _isDarkMode,
+                fromRect,
+                targetCover,
+                targetCaption,
+                flipSiblings);
+
+            // Seamlessly open the brand-new book right after it lands on the shelf (NoteApp v1.5.1 parity)
+            if (_books.Exists(b => string.Equals(b.Id, newBook.Id, StringComparison.Ordinal)))
+            {
+                _shelfScrollOffset = MainScrollViewer.VerticalOffset;
+                await BookAnimationHelper.AnimateBookOpenAsync(
+                    FxOverlayCanvas,
+                    HomeContentRoot,
+                    targetCover,
+                    newBook,
+                    _isDarkMode,
+                    switchToBookView: () =>
+                    {
+                        _activeBookId = newBook.Id;
+                        RenderCurrentView(animateEntrance: false);
+                        MainScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
+                    },
+                    headerElement: HeaderGrid,
+                    getPageElements: () =>
+                    {
+                        var list = new List<UIElement>(ContentGrid.Children.Count + 1);
+                        if (EmptyStateHost.Visibility == Visibility.Visible)
+                            list.Add(EmptyStateHost);
+                        foreach (UIElement child in ContentGrid.Children)
+                            list.Add(child);
+                        return list;
+                    });
+            }
+        }
+        finally
+        {
+            _isAnimating = false;
+        }
+    }
+
+    private void EnsureShelfElementVisible(UIElement element)
+    {
+        Rect scrollRect = BookAnimationHelper.GetRectRelativeTo(MainScrollViewer, FxOverlayCanvas);
+        Rect elRect = BookAnimationHelper.GetRectRelativeTo(element, FxOverlayCanvas);
+        if (elRect.Height <= 0 || scrollRect.Height <= 0) return;
+
+        if (elRect.Bottom > scrollRect.Bottom - 20 || elRect.Top < scrollRect.Top + 10)
+        {
+            double delta = elRect.Top - scrollRect.Top - 32;
+            double nextOffset = Math.Max(0, MainScrollViewer.VerticalOffset + delta);
+            MainScrollViewer.ChangeView(null, nextOffset, null, disableAnimation: true);
+        }
+    }
+
     private void RestoreShelfScroll()
     {
         if (_shelfScrollOffset > 0)
             MainScrollViewer.ChangeView(null, _shelfScrollOffset, null, disableAnimation: true);
+    }
+
+    private void ClearPendingNewBookState()
+    {
+        _pendingNewBookExistingIds = null;
+        _pendingNewBookSourceRect = null;
+        _pendingFlipPositions = null;
+    }
+
+    private Dictionary<string, Point> CaptureShelfFlipPositions()
+    {
+        var map = new Dictionary<string, Point>(StringComparer.Ordinal);
+        foreach (var kv in _bookTileMap)
+        {
+            Rect r = BookAnimationHelper.GetRectRelativeTo(kv.Value, FxOverlayCanvas);
+            if (r.Width > 0 && r.Height > 0)
+                map[kv.Key] = new Point(r.Left, r.Top);
+        }
+        if (_addBookTileElement != null)
+        {
+            Rect r = BookAnimationHelper.GetRectRelativeTo(_addBookTileElement, FxOverlayCanvas);
+            if (r.Width > 0 && r.Height > 0)
+                map[AddBookTileKey] = new Point(r.Left, r.Top);
+        }
+        return map;
     }
 
     // ---------- Core Rendering (Shelf & Inside-Book) ----------
@@ -469,6 +671,8 @@ public sealed partial class HomeView : UserControl
         int generation = ++_renderGeneration;
         _bookCoverMap.Clear();
         _bookTileMap.Clear();
+        _bookCaptionMap.Clear();
+        _addBookTileElement = null;
         ContentGrid.Children.Clear();
         EmptyStateHost.Children.Clear();
 
@@ -494,13 +698,14 @@ public sealed partial class HomeView : UserControl
     {
         ShelfHeaderPanel.Visibility = Visibility.Visible;
         BookHeaderPanel.Visibility = Visibility.Collapsed;
-        NewBookButton.Visibility = Visibility.Visible;
-        NewPageButton.Visibility = Visibility.Collapsed;
+        NewBookButtonHost.Visibility = Visibility.Visible;
+        NewPageButtonHost.Visibility = Visibility.Collapsed;
 
-        ContentGrid.MinColumnWidth = 178;
-        ContentGrid.ColumnSpacing = 36;
-        ContentGrid.RowSpacing = 40;
-        ContentGrid.Margin = ActualWidth is > 0 and < 720
+        bool narrow = ActualWidth is > 0 and < 720;
+        ContentGrid.MinColumnWidth = narrow ? 156 : 178;
+        ContentGrid.ColumnSpacing = narrow ? 22 : 36;
+        ContentGrid.RowSpacing = narrow ? 28 : 40;
+        ContentGrid.Margin = narrow
             ? new Thickness(18, 18, 18, 44)
             : new Thickness(36, 24, 36, 56);
 
@@ -537,14 +742,16 @@ public sealed partial class HomeView : UserControl
         {
             int pageCount = countByBook.TryGetValue(book.Id, out int c) ? c : 0;
             long lastMs = lastByBook.TryGetValue(book.Id, out long lm) && lm > 0 ? lm : book.CreatedMs;
-            FrameworkElement tile = BuildShelfBookTile(book, pageCount, lastMs, out BookCoverControl cover);
+            FrameworkElement tile = BuildShelfBookTile(book, pageCount, lastMs, out BookCoverControl cover, out FrameworkElement caption);
             _bookCoverMap[book.Id] = cover;
             _bookTileMap[book.Id] = tile;
+            _bookCaptionMap[book.Id] = caption;
             ContentGrid.Children.Add(tile);
             entranceItems.Add(tile);
         }
 
         FrameworkElement addBookTile = BuildAddTile(isBookTile: true);
+        _addBookTileElement = addBookTile;
         ContentGrid.Children.Add(addBookTile);
         entranceItems.Add(addBookTile);
 
@@ -556,8 +763,8 @@ public sealed partial class HomeView : UserControl
     {
         ShelfHeaderPanel.Visibility = Visibility.Collapsed;
         BookHeaderPanel.Visibility = Visibility.Visible;
-        NewBookButton.Visibility = Visibility.Collapsed;
-        NewPageButton.Visibility = Visibility.Visible;
+        NewBookButtonHost.Visibility = Visibility.Collapsed;
+        NewPageButtonHost.Visibility = Visibility.Visible;
 
         HeaderMiniCover.BookName = book.Name;
         HeaderMiniCover.ColorKey = book.ColorKey;
@@ -566,10 +773,11 @@ public sealed partial class HomeView : UserControl
         BookTitleText.Text = book.Name;
         ToolTipService.SetToolTip(BookTitleText, book.Name);
 
-        ContentGrid.MinColumnWidth = 224;
-        ContentGrid.ColumnSpacing = 26;
-        ContentGrid.RowSpacing = 26;
-        ContentGrid.Margin = ActualWidth is > 0 and < 720
+        bool narrow = ActualWidth is > 0 and < 720;
+        ContentGrid.MinColumnWidth = narrow ? 196 : 224;
+        ContentGrid.ColumnSpacing = narrow ? 18 : 26;
+        ContentGrid.RowSpacing = narrow ? 20 : 26;
+        ContentGrid.Margin = narrow
             ? new Thickness(18, 12, 18, 44)
             : new Thickness(36, 14, 36, 56);
 
@@ -640,11 +848,12 @@ public sealed partial class HomeView : UserControl
         BookEntry book,
         int pageCount,
         long lastActivityMs,
-        out BookCoverControl coverControl)
+        out BookCoverControl coverControl,
+        out FrameworkElement captionElement)
     {
         var tile = new Grid
         {
-            RowSpacing = 12,
+            RowSpacing = 13,
             VerticalAlignment = VerticalAlignment.Top
         };
         tile.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -702,12 +911,21 @@ public sealed partial class HomeView : UserControl
 
         var menuBtn = CreateEllipsisButton("Buch bearbeiten");
         menuBtn.Margin = new Thickness(0, -4, -6, 0);
+        menuBtn.Tapped += (_, e) => e.Handled = true;
         menuBtn.Click += (_, _) => ShowBookContextMenu(book, menuBtn);
         Grid.SetColumn(menuBtn, 1);
         captionGrid.Children.Add(menuBtn);
 
+        // Right-click anywhere on the book tile opens the same context menu
+        tile.RightTapped += (_, e) =>
+        {
+            e.Handled = true;
+            ShowBookContextMenu(book, menuBtn);
+        };
+
         Grid.SetRow(captionGrid, 1);
         tile.Children.Add(captionGrid);
+        captionElement = captionGrid;
 
         return tile;
     }
@@ -724,6 +942,29 @@ public sealed partial class HomeView : UserControl
         UiColor border = HomeThemePalette.Border(_isDarkMode);
         UiColor text = HomeThemePalette.Text(_isDarkMode);
         UiColor muted = HomeThemePalette.Muted(_isDarkMode);
+        UiColor accent = HomeThemePalette.Accent(_isDarkMode);
+
+        // Outer host for smooth 120Hz elevation lift + animated drop shadow
+        var cardHost = new Grid
+        {
+            VerticalAlignment = VerticalAlignment.Stretch
+        };
+
+        var restShadow = new Border
+        {
+            CornerRadius = new CornerRadius(14),
+            Margin = new Thickness(1, 3, 1, -2),
+            Background = HomeThemePalette.Brush(UiColor.FromArgb(_isDarkMode ? (byte)95 : (byte)20, 0, 0, 0)),
+            IsHitTestVisible = false
+        };
+        var hoverShadow = new Border
+        {
+            CornerRadius = new CornerRadius(15),
+            Margin = new Thickness(2, 9, 2, -7),
+            Background = HomeThemePalette.Brush(UiColor.FromArgb(_isDarkMode ? (byte)115 : (byte)28, 0, 0, 0)),
+            Opacity = 0,
+            IsHitTestVisible = false
+        };
 
         var cardBorder = new Border
         {
@@ -734,48 +975,57 @@ public sealed partial class HomeView : UserControl
             VerticalAlignment = VerticalAlignment.Stretch
         };
 
-        // Subtle tactile hover lift on cards
         if (BookAnimationHelper.AnimationsEnabled)
         {
-            cardBorder.TranslationTransition = new Vector3Transition { Duration = TimeSpan.FromMilliseconds(180) };
-            cardBorder.ScaleTransition = new Vector3Transition { Duration = TimeSpan.FromMilliseconds(140) };
+            cardHost.TranslationTransition = new Vector3Transition { Duration = TimeSpan.FromMilliseconds(200) };
+            cardHost.ScaleTransition = new Vector3Transition { Duration = TimeSpan.FromMilliseconds(140) };
+            hoverShadow.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(200) };
         }
-        cardBorder.SizeChanged += (_, e) =>
-            cardBorder.CenterPoint = new Vector3((float)(e.NewSize.Width * 0.5), (float)(e.NewSize.Height * 0.5), 0f);
-        cardBorder.PointerEntered += (_, _) =>
-        {
-            if (BookAnimationHelper.AnimationsEnabled)
-                cardBorder.Translation = new Vector3(0f, -3f, 0f);
-            cardBorder.BorderBrush = HomeThemePalette.Brush(
-                HomeThemePalette.Mix(HomeThemePalette.Accent(_isDarkMode), border, 0.45));
-        };
-        cardBorder.PointerExited += (_, _) =>
-        {
-            cardBorder.Translation = Vector3.Zero;
-            cardBorder.Scale = Vector3.One;
-            cardBorder.BorderBrush = HomeThemePalette.Brush(border);
-        };
-        cardBorder.PointerPressed += (_, _) =>
+        cardHost.SizeChanged += (_, e) =>
+            cardHost.CenterPoint = new Vector3((float)(e.NewSize.Width * 0.5), (float)(e.NewSize.Height * 0.5), 0f);
+
+        cardHost.PointerEntered += (_, _) =>
         {
             if (BookAnimationHelper.AnimationsEnabled)
             {
-                cardBorder.Translation = new Vector3(0f, -1f, 0f);
-                cardBorder.Scale = new Vector3(0.99f, 0.99f, 1f);
+                cardHost.Translation = new Vector3(0f, -3f, 0f);
+                hoverShadow.Opacity = 1.0f;
+            }
+            cardBorder.BorderBrush = HomeThemePalette.Brush(HomeThemePalette.Mix(accent, border, 0.42));
+        };
+        cardHost.PointerExited += (_, _) =>
+        {
+            cardHost.Translation = Vector3.Zero;
+            cardHost.Scale = Vector3.One;
+            hoverShadow.Opacity = 0;
+            cardBorder.BorderBrush = HomeThemePalette.Brush(border);
+        };
+        cardHost.PointerPressed += (_, _) =>
+        {
+            if (BookAnimationHelper.AnimationsEnabled)
+            {
+                cardHost.Translation = new Vector3(0f, -1f, 0f);
+                cardHost.Scale = new Vector3(0.99f, 0.99f, 1f);
+                hoverShadow.Opacity = 0.45f;
             }
         };
-        cardBorder.PointerReleased += (_, _) =>
+        cardHost.PointerReleased += (_, _) =>
         {
-            cardBorder.Scale = Vector3.One;
+            cardHost.Scale = Vector3.One;
             if (BookAnimationHelper.AnimationsEnabled)
-                cardBorder.Translation = new Vector3(0f, -3f, 0f);
+            {
+                cardHost.Translation = new Vector3(0f, -3f, 0f);
+                hoverShadow.Opacity = 1.0f;
+            }
         };
-        cardBorder.PointerCaptureLost += (_, _) =>
+        cardHost.PointerCaptureLost += (_, _) =>
         {
-            cardBorder.Scale = Vector3.One;
-            cardBorder.Translation = Vector3.Zero;
+            cardHost.Scale = Vector3.One;
+            cardHost.Translation = Vector3.Zero;
+            hoverShadow.Opacity = 0;
         };
 
-        cardBorder.Tapped += (_, e) =>
+        cardHost.Tapped += (_, e) =>
         {
             e.Handled = true;
             OpenPageRequested?.Invoke(page);
@@ -813,14 +1063,17 @@ public sealed partial class HomeView : UserControl
                 Stretch = Stretch.UniformToFill,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
+                Opacity = 0,
                 Visibility = Visibility.Collapsed
             };
+            if (BookAnimationHelper.AnimationsEnabled)
+                img.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(140) };
             thumbLayers.Children.Add(img);
             _ = LoadThumbnailAsync(page, img, placeholder, generation);
         }
 
         // Layer 3: Page number pill (bottom-left)
-        UiColor pillBg = HomeThemePalette.WithAlpha(panel, 228);
+        UiColor pillBg = HomeThemePalette.WithAlpha(panel, 232);
         var pageNoBadge = new Border
         {
             HorizontalAlignment = HorizontalAlignment.Left,
@@ -915,16 +1168,27 @@ public sealed partial class HomeView : UserControl
         metaGrid.Children.Add(metaText);
 
         var menuBtn = CreateEllipsisButton("Seite bearbeiten");
-        menuBtn.Tapped += (_, e) => e.Handled = true; // Never trigger card open on ⋯ tap
+        menuBtn.PointerPressed += (_, e) => e.Handled = true;
+        menuBtn.Tapped += (_, e) => e.Handled = true;
         menuBtn.Click += (_, _) => ShowPageContextMenu(page, owningBook, menuBtn);
         Grid.SetColumn(menuBtn, 1);
         metaGrid.Children.Add(menuBtn);
+
+        // Right-click anywhere on the page card opens the same context menu
+        cardHost.RightTapped += (_, e) =>
+        {
+            e.Handled = true;
+            ShowPageContextMenu(page, owningBook, menuBtn);
+        };
 
         Grid.SetRow(metaGrid, 1);
         rootGrid.Children.Add(metaGrid);
 
         cardBorder.Child = rootGrid;
-        return cardBorder;
+        cardHost.Children.Add(hoverShadow);
+        cardHost.Children.Add(restShadow);
+        cardHost.Children.Add(cardBorder);
+        return cardHost;
     }
 
     private FrameworkElement BuildPaperPlaceholder(PageIndexEntry page)
@@ -1146,6 +1410,60 @@ public sealed partial class HomeView : UserControl
         path.Data = group;
     }
 
+    private static long ComputeThumbnailVersionStamp(string src)
+    {
+        if (src.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            return src.GetHashCode(StringComparison.Ordinal);
+
+        try
+        {
+            string path = src;
+            if (!File.Exists(path) && Uri.TryCreate(src, UriKind.Absolute, out Uri? uri) && uri.IsFile)
+                path = uri.LocalPath;
+
+            if (File.Exists(path))
+            {
+                var info = new FileInfo(path);
+                return info.LastWriteTimeUtc.Ticks ^ (info.Length * 397L);
+            }
+        }
+        catch
+        {
+            // Fall back to string hash if filesystem metadata cannot be queried
+        }
+
+        return src.GetHashCode(StringComparison.Ordinal);
+    }
+
+    private void PruneStaleThumbnails(IReadOnlyList<PageIndexEntry> pages)
+    {
+        if (_thumbCache.Count == 0) return;
+
+        var liveKeys = new HashSet<(string PageId, long UpdatedMs, int SourceLen, long VersionStamp)>();
+        for (int i = 0; i < pages.Count; i++)
+        {
+            PageIndexEntry p = pages[i];
+            if (!string.IsNullOrWhiteSpace(p.ThumbnailDataUrl))
+            {
+                long stamp = ComputeThumbnailVersionStamp(p.ThumbnailDataUrl);
+                liveKeys.Add((p.Id, p.UpdatedMs, p.ThumbnailDataUrl.Length, stamp));
+            }
+        }
+
+        List<(string PageId, long UpdatedMs, int SourceLen, long VersionStamp)>? toRemove = null;
+        foreach (var key in _thumbCache.Keys)
+        {
+            if (!liveKeys.Contains(key))
+                (toRemove ??= new()).Add(key);
+        }
+
+        if (toRemove != null)
+        {
+            for (int i = 0; i < toRemove.Count; i++)
+                _thumbCache.Remove(toRemove[i]);
+        }
+    }
+
     private async Task LoadThumbnailAsync(
         PageIndexEntry page,
         Image targetImage,
@@ -1155,12 +1473,14 @@ public sealed partial class HomeView : UserControl
         string? src = page.ThumbnailDataUrl;
         if (string.IsNullOrWhiteSpace(src)) return;
 
-        var cacheKey = (page.Id, page.UpdatedMs, src.Length);
+        long versionStamp = ComputeThumbnailVersionStamp(src);
+        var cacheKey = (page.Id, page.UpdatedMs, src.Length, versionStamp);
         if (_thumbCache.TryGetValue(cacheKey, out BitmapImage? cached))
         {
             if (generation != _renderGeneration) return;
             targetImage.Source = cached;
             targetImage.Visibility = Visibility.Visible;
+            targetImage.Opacity = 1;
             placeholder.Visibility = Visibility.Collapsed;
             return;
         }
@@ -1212,6 +1532,7 @@ public sealed partial class HomeView : UserControl
 
             targetImage.Source = bmp;
             targetImage.Visibility = Visibility.Visible;
+            targetImage.Opacity = 1;
             placeholder.Visibility = Visibility.Collapsed;
         }
         catch
@@ -1257,6 +1578,7 @@ public sealed partial class HomeView : UserControl
             BorderBrush = HomeThemePalette.Brush(HomeThemePalette.Border(_isDarkMode)),
             BorderThickness = new Thickness(1),
             HorizontalAlignment = HorizontalAlignment.Center,
+            CenterPoint = new Vector3(23f, 23f, 0f),
             Child = new FontIcon
             {
                 Glyph = "\uE710",
@@ -1266,6 +1588,8 @@ public sealed partial class HomeView : UserControl
                 VerticalAlignment = VerticalAlignment.Center
             }
         };
+        if (BookAnimationHelper.AnimationsEnabled)
+            plusCircle.ScaleTransition = new Vector3Transition { Duration = TimeSpan.FromMilliseconds(160) };
 
         var label = new TextBlock
         {
@@ -1295,12 +1619,15 @@ public sealed partial class HomeView : UserControl
             dashedOutline.Stroke = HomeThemePalette.Brush(accent);
             bgBorder.Background = HomeThemePalette.Brush(accentSoft);
             label.Foreground = HomeThemePalette.Brush(accent);
+            if (BookAnimationHelper.AnimationsEnabled)
+                plusCircle.Scale = new Vector3(1.08f, 1.08f, 1f);
         };
         innerGrid.PointerExited += (_, _) =>
         {
             dashedOutline.Stroke = HomeThemePalette.Brush(dash);
             bgBorder.Background = HomeThemePalette.Brush(UiColor.FromArgb(0, 0, 0, 0));
             label.Foreground = HomeThemePalette.Brush(muted);
+            plusCircle.Scale = Vector3.One;
         };
         innerGrid.Tapped += async (_, e) =>
         {
@@ -1643,7 +1970,7 @@ public sealed partial class HomeView : UserControl
 
     private async Task ShowCreateBookDialogAsync()
     {
-        if (_dialogOpen || XamlRoot == null) return;
+        if (_dialogOpen || _isAnimating || XamlRoot == null) return;
         _dialogOpen = true;
         try
         {
@@ -1653,9 +1980,22 @@ public sealed partial class HomeView : UserControl
                 XamlRoot = XamlRoot
             };
 
+            Rect? capturedPreviewRect = null;
+            dlg.BeforeConfirmClose += previewEl =>
+            {
+                Rect r = BookAnimationHelper.GetRectRelativeTo(previewEl, FxOverlayCanvas);
+                if (r.Width >= 24 && r.Height >= 24)
+                    capturedPreviewRect = r;
+            };
+
             ContentDialogResult result = await dlg.ShowAsync();
             if (result == ContentDialogResult.Primary || dlg.IsConfirmed)
             {
+                _pendingNewBookExistingIds = new HashSet<string>(_books.Select(b => b.Id), StringComparer.Ordinal);
+                _pendingNewBookSourceRect = capturedPreviewRect;
+                _pendingFlipPositions = CaptureShelfFlipPositions();
+                _pendingNewBookStamp = DateTimeOffset.UtcNow;
+
                 CreateBookRequested?.Invoke(dlg.BookName, dlg.SelectedColorKey);
             }
         }
@@ -1806,6 +2146,10 @@ public sealed partial class HomeView : UserControl
                 Content = input
             };
 
+            UiColor accent = HomeThemePalette.Accent(_isDarkMode);
+            dlg.Resources["AccentButtonBackground"] = HomeThemePalette.Brush(accent);
+            dlg.Resources["AccentButtonForeground"] = HomeThemePalette.Brush(UiColor.FromArgb(255, 255, 255, 255));
+
             dlg.Opened += (_, _) =>
             {
                 input.Focus(FocusState.Programmatic);
@@ -1922,20 +2266,43 @@ public sealed partial class HomeView : UserControl
     {
         if (width <= 0) return;
 
-        bool compact = width < 1120;
-        bool narrow = width < 820;
+        bool compact = width < 1140;
+        bool narrow = width < 840;
+        bool stacked = width < 680;
 
         DarkModeLabel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         DarkModeButton.Padding = compact ? new Thickness(12, 8, 12, 8) : new Thickness(14, 8, 14, 8);
 
-        BackupLabel.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
-        RestoreLabel.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+        BackupLabel.Visibility = narrow && !stacked ? Visibility.Collapsed : Visibility.Visible;
+        RestoreLabel.Visibility = narrow && !stacked ? Visibility.Collapsed : Visibility.Visible;
 
-        HeaderGrid.Padding = narrow
-            ? new Thickness(18, 16, 18, 10)
-            : new Thickness(36, 22, 36, 12);
-
-        BookTitleText.MaxWidth = Math.Max(140, width * 0.34);
+        // Clean 2-row wrap below 680 DIPs (portrait / half-screen Surface Pro 11) so nothing clips
+        if (stacked)
+        {
+            Grid.SetRow(HeaderActionsPanel, 1);
+            Grid.SetColumn(HeaderActionsPanel, 0);
+            Grid.SetColumnSpan(HeaderActionsPanel, 2);
+            HeaderActionsPanel.HorizontalAlignment = HorizontalAlignment.Left;
+            Grid.SetColumnSpan(ShelfHeaderPanel, 2);
+            Grid.SetColumnSpan(BookHeaderPanel, 2);
+            HeaderGrid.Padding = new Thickness(18, 16, 18, 10);
+            ShelfTitleText.FontSize = 26;
+            BookTitleText.FontSize = 26;
+        }
+        else
+        {
+            Grid.SetRow(HeaderActionsPanel, 0);
+            Grid.SetColumn(HeaderActionsPanel, 1);
+            Grid.SetColumnSpan(HeaderActionsPanel, 1);
+            HeaderActionsPanel.HorizontalAlignment = HorizontalAlignment.Right;
+            Grid.SetColumnSpan(ShelfHeaderPanel, 1);
+            Grid.SetColumnSpan(BookHeaderPanel, 1);
+            HeaderGrid.Padding = narrow
+                ? new Thickness(20, 18, 20, 10)
+                : new Thickness(36, 22, 36, 12);
+            ShelfTitleText.FontSize = 30;
+            BookTitleText.FontSize = 30;
+        }
 
         if (_activeBookId != null)
         {

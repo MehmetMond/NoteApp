@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using NotizenWinUI.Engine;
 using NotizenWinUI.Models;
 using Windows.ApplicationModel.DataTransfer;
@@ -14,6 +15,7 @@ using Windows.Foundation;
 using Windows.System;
 using Windows.UI;
 using Windows.UI.Core;
+using Windows.UI.ViewManagement;
 
 namespace NotizenWinUI.UI.Editor;
 
@@ -47,6 +49,8 @@ public sealed partial class TextEditorOverlay : UserControl
     private double _moveStartClientY;
     private float _moveStartWorldX;
     private float _moveStartWorldY;
+
+    private Storyboard? _barStoryboard;
 
     /// <summary>
     /// Raised when editing finishes (Esc, ✓, Delete, or click outside).
@@ -82,6 +86,7 @@ public sealed partial class TextEditorOverlay : UserControl
         PopulateFonts();
         PopulateColorSwatches(false);
         ApplyThemeInternal(false);
+        AttachToolbarHoverEffects();
         _updatingUi = false;
     }
 
@@ -124,13 +129,14 @@ public sealed partial class TextEditorOverlay : UserControl
         DispatcherQueue.TryEnqueue(() =>
         {
             if (!_isOpen) return;
+            PlaceChrome();
+            PlayFormatBarPopIn();
             EditorBox.Focus(FocusState.Programmatic);
             // Place caret at the end of the text
             EditorBox.Document.GetText(TextGetOptions.None, out string raw);
             int end = Math.Max(0, raw.Length - 1);
             EditorBox.Document.Selection.SetRange(end, end);
             SyncSelectionFormattingButtons();
-            PlaceChrome();
         });
     }
 
@@ -217,6 +223,12 @@ public sealed partial class TextEditorOverlay : UserControl
         _draggingMove = false;
         _workingItem = null;
         ProtectedCursor = null;
+        _barStoryboard?.Stop();
+        _barStoryboard = null;
+        ResizeGrip.Opacity = 0.55;
+        MoveTriangle.Opacity = 0.72;
+        MoveTriangleScale.ScaleX = 1.0;
+        MoveTriangleScale.ScaleY = 1.0;
 
         _updatingUi = true;
         try
@@ -310,6 +322,7 @@ public sealed partial class TextEditorOverlay : UserControl
         OutlineRect.Stroke = new SolidColorBrush(accent);
         ResizeGrip.Background = new SolidColorBrush(accent);
         MoveTriangle.Fill = new SolidColorBrush(accent);
+        EditorBox.SelectionHighlightColor = new SolidColorBrush(accent);
 
         FormatBar.Background = new SolidColorBrush(panel);
         FormatBar.BorderBrush = new SolidColorBrush(border);
@@ -357,7 +370,12 @@ public sealed partial class TextEditorOverlay : UserControl
         EditorBox.Width = screenW;
         EditorBox.FontSize = screenFs;
         EditorBox.FontFamily = new FontFamily(TextEngine.ResolveFontFamilyName(_workingItem.FontFamily));
-        EditorBox.Foreground = new SolidColorBrush(AppPalette.ResolveColor(_workingItem.ColorKey, _darkMode));
+        Color baseColor = AppPalette.ResolveColor(_workingItem.ColorKey, _darkMode);
+        var fgBrush = new SolidColorBrush(baseColor);
+        EditorBox.Foreground = fgBrush;
+        EditorBox.Resources["TextControlForeground"] = fgBrush;
+        EditorBox.Resources["TextControlForegroundPointerOver"] = fgBrush;
+        EditorBox.Resources["TextControlForegroundFocused"] = fgBrush;
         EditorBox.TextAlignment = ToXamlAlignment(_workingItem.Alignment);
 
         SchedulePlaceChrome();
@@ -441,7 +459,7 @@ public sealed partial class TextEditorOverlay : UserControl
 
         ITextParagraphFormat defPara = doc.GetDefaultParagraphFormat();
         defPara.Alignment = ToRichParagraphAlignment(item.Alignment);
-        defPara.SetLineSpacing(LineSpacingRule.AtLeast, MathF.Max(6f, fontSizePt * AppPalette.TextLineHeightMultiplier));
+        defPara.SetLineSpacing(LineSpacingRule.Exactly, MathF.Max(6f, fontSizePt * AppPalette.TextLineHeightMultiplier));
         defPara.SpaceBefore = 0f;
         defPara.SpaceAfter = 0f;
         doc.SetDefaultParagraphFormat(defPara);
@@ -475,7 +493,7 @@ public sealed partial class TextEditorOverlay : UserControl
         ITextRange full = doc.GetRange(0, Math.Max(pos + 1, 1));
         ITextParagraphFormat pf = full.ParagraphFormat;
         pf.Alignment = ToRichParagraphAlignment(item.Alignment);
-        pf.SetLineSpacing(LineSpacingRule.AtLeast, MathF.Max(6f, fontSizePt * AppPalette.TextLineHeightMultiplier));
+        pf.SetLineSpacing(LineSpacingRule.Exactly, MathF.Max(6f, fontSizePt * AppPalette.TextLineHeightMultiplier));
         pf.SpaceBefore = 0f;
         pf.SpaceAfter = 0f;
     }
@@ -494,7 +512,7 @@ public sealed partial class TextEditorOverlay : UserControl
 
         ITextParagraphFormat defPara = doc.GetDefaultParagraphFormat();
         defPara.Alignment = ToRichParagraphAlignment(item.Alignment);
-        defPara.SetLineSpacing(LineSpacingRule.AtLeast, MathF.Max(6f, fontSizePt * AppPalette.TextLineHeightMultiplier));
+        defPara.SetLineSpacing(LineSpacingRule.Exactly, MathF.Max(6f, fontSizePt * AppPalette.TextLineHeightMultiplier));
         defPara.SpaceBefore = 0f;
         defPara.SpaceAfter = 0f;
         doc.SetDefaultParagraphFormat(defPara);
@@ -505,9 +523,14 @@ public sealed partial class TextEditorOverlay : UserControl
         all.CharacterFormat.Name = fontName;
         all.CharacterFormat.Size = fontSizePt;
         all.ParagraphFormat.Alignment = ToRichParagraphAlignment(item.Alignment);
-        all.ParagraphFormat.SetLineSpacing(LineSpacingRule.AtLeast, MathF.Max(6f, fontSizePt * AppPalette.TextLineHeightMultiplier));
+        all.ParagraphFormat.SetLineSpacing(LineSpacingRule.Exactly, MathF.Max(6f, fontSizePt * AppPalette.TextLineHeightMultiplier));
         all.ParagraphFormat.SpaceBefore = 0f;
         all.ParagraphFormat.SpaceAfter = 0f;
+
+        // Also update current caret typing format so newly typed text matches immediately even when empty
+        ITextCharacterFormat selChar = doc.Selection.CharacterFormat;
+        selChar.Name = fontName;
+        selChar.Size = fontSizePt;
     }
 
     private List<TextRun> ExtractRunsFromRichEdit(TextItem item)
@@ -691,8 +714,89 @@ public sealed partial class TextEditorOverlay : UserControl
 
     private void StyleToggleButton(Button btn, bool active)
     {
-        btn.Background = new SolidColorBrush(active ? HoverColor(_darkMode) : Color.FromArgb(0, 0, 0, 0));
+        btn.Tag = active;
+        btn.Background = new SolidColorBrush(active ? AccentSoftColor(_darkMode) : Color.FromArgb(0, 0, 0, 0));
         btn.BorderBrush = new SolidColorBrush(active ? AccentColor(_darkMode) : Color.FromArgb(0, 0, 0, 0));
+        btn.Foreground = new SolidColorBrush(active ? AccentColor(_darkMode) : TextColor(_darkMode));
+    }
+
+    private void AttachToolbarHoverEffects()
+    {
+        Button[] actionBtns = [BtnSizeMinus, BtnSizePlus, BtnDone];
+        foreach (Button b in actionBtns)
+        {
+            Button captured = b;
+            captured.PointerEntered += (_, _) => captured.Background = new SolidColorBrush(HoverColor(_darkMode));
+            captured.PointerExited += (_, _) => captured.Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
+        }
+
+        Button[] toggleBtns = [BtnBold, BtnItalic, BtnUnderline, BtnStrike, BtnAlignLeft, BtnAlignCenter, BtnAlignRight];
+        foreach (Button b in toggleBtns)
+        {
+            Button captured = b;
+            captured.PointerEntered += (_, _) =>
+            {
+                if (captured.Tag is not true)
+                    captured.Background = new SolidColorBrush(HoverColor(_darkMode));
+            };
+            captured.PointerExited += (_, _) =>
+            {
+                if (captured.Tag is not true)
+                    captured.Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
+            };
+        }
+    }
+
+    private void PlayFormatBarPopIn()
+    {
+        _barStoryboard?.Stop();
+        _barStoryboard = null;
+
+        bool animate = true;
+        try { animate = new UISettings().AnimationsEnabled; } catch { }
+
+        if (!animate)
+        {
+            FormatBar.Opacity = 1.0;
+            FormatBarTransform.ScaleX = 1.0;
+            FormatBarTransform.ScaleY = 1.0;
+            FormatBarTransform.TranslateY = 0.0;
+            return;
+        }
+
+        FormatBar.Opacity = 0.0;
+        FormatBarTransform.ScaleX = 0.90;
+        FormatBarTransform.ScaleY = 0.90;
+        FormatBarTransform.TranslateY = 4.0;
+
+        var sb = new Storyboard();
+        var scaleEase = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.22 };
+        var fadeEase = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var scaleDur = new Duration(TimeSpan.FromMilliseconds(200));
+        var fadeDur = new Duration(TimeSpan.FromMilliseconds(140));
+
+        var sx = new DoubleAnimation { From = 0.90, To = 1.0, Duration = scaleDur, EasingFunction = scaleEase };
+        Storyboard.SetTarget(sx, FormatBarTransform);
+        Storyboard.SetTargetProperty(sx, "ScaleX");
+
+        var sy = new DoubleAnimation { From = 0.90, To = 1.0, Duration = scaleDur, EasingFunction = scaleEase };
+        Storyboard.SetTarget(sy, FormatBarTransform);
+        Storyboard.SetTargetProperty(sy, "ScaleY");
+
+        var ty = new DoubleAnimation { From = 4.0, To = 0.0, Duration = scaleDur, EasingFunction = fadeEase };
+        Storyboard.SetTarget(ty, FormatBarTransform);
+        Storyboard.SetTargetProperty(ty, "TranslateY");
+
+        var op = new DoubleAnimation { From = 0.0, To = 1.0, Duration = fadeDur, EasingFunction = fadeEase };
+        Storyboard.SetTarget(op, FormatBar);
+        Storyboard.SetTargetProperty(op, "Opacity");
+
+        sb.Children.Add(sx);
+        sb.Children.Add(sy);
+        sb.Children.Add(ty);
+        sb.Children.Add(op);
+        _barStoryboard = sb;
+        sb.Begin();
     }
 
     private void FontCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -870,11 +974,13 @@ public sealed partial class TextEditorOverlay : UserControl
 
     private void BtnDelete_PointerEntered(object sender, PointerRoutedEventArgs e)
     {
+        BtnDelete.Background = new SolidColorBrush(HoverColor(_darkMode));
         BtnDelete.Foreground = new SolidColorBrush(DangerColor(_darkMode));
     }
 
     private void BtnDelete_PointerExited(object sender, PointerRoutedEventArgs e)
     {
+        BtnDelete.Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
         BtnDelete.Foreground = new SolidColorBrush(TextColor(_darkMode));
     }
 
@@ -996,16 +1102,28 @@ public sealed partial class TextEditorOverlay : UserControl
 
     private void ResizeGrip_PointerEntered(object sender, PointerRoutedEventArgs e)
     {
+        ResizeGrip.Opacity = 0.95;
         ProtectedCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeWestEast);
     }
 
     private void MoveHandle_PointerEntered(object sender, PointerRoutedEventArgs e)
     {
+        MoveTriangle.Opacity = 1.0;
+        MoveTriangleScale.ScaleX = 1.14;
+        MoveTriangleScale.ScaleY = 1.14;
         ProtectedCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeAll);
     }
 
     private void Handle_PointerExited(object sender, PointerRoutedEventArgs e)
     {
+        if (!_draggingGrip)
+            ResizeGrip.Opacity = 0.55;
+        if (!_draggingMove)
+        {
+            MoveTriangle.Opacity = 0.72;
+            MoveTriangleScale.ScaleX = 1.0;
+            MoveTriangleScale.ScaleY = 1.0;
+        }
         if (!_draggingGrip && !_draggingMove)
             ProtectedCursor = null;
     }
@@ -1042,6 +1160,7 @@ public sealed partial class TextEditorOverlay : UserControl
             return;
 
         _draggingGrip = false;
+        ResizeGrip.Opacity = 0.55;
         ResizeGrip.ReleasePointerCapture(e.Pointer);
         ProtectedCursor = null;
     }
@@ -1097,6 +1216,9 @@ public sealed partial class TextEditorOverlay : UserControl
             return;
 
         _draggingMove = false;
+        MoveTriangle.Opacity = 0.72;
+        MoveTriangleScale.ScaleX = 1.0;
+        MoveTriangleScale.ScaleY = 1.0;
         MoveHandle.ReleasePointerCapture(e.Pointer);
         ProtectedCursor = null;
     }
@@ -1126,6 +1248,7 @@ public sealed partial class TextEditorOverlay : UserControl
     private static Color TextColor(bool dark) => dark ? Color.FromArgb(255, 0xEC, 0xEC, 0xEC) : Color.FromArgb(255, 0x1D, 0x1D, 0x1F);
     private static Color BorderColor(bool dark) => dark ? Color.FromArgb(255, 0x36, 0x38, 0x3C) : Color.FromArgb(255, 0xE0, 0xE0, 0xDC);
     private static Color AccentColor(bool dark) => dark ? Color.FromArgb(255, 0x6B, 0x97, 0xFF) : Color.FromArgb(255, 0x2F, 0x6F, 0xED);
+    private static Color AccentSoftColor(bool dark) => dark ? Color.FromArgb(255, 0x2A, 0x35, 0x50) : Color.FromArgb(255, 0xE6, 0xEE, 0xFE);
     private static Color HoverColor(bool dark) => dark ? Color.FromArgb(255, 0x2F, 0x31, 0x35) : Color.FromArgb(255, 0xEC, 0xEC, 0xEA);
     private static Color DangerColor(bool dark) => dark ? Color.FromArgb(255, 0xFF, 0x6B, 0x5E) : Color.FromArgb(255, 0xD9, 0x30, 0x25);
 }

@@ -1,7 +1,10 @@
+using System.Numerics;
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.UI.Xaml;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using NotizenWinUI.Models;
 using Windows.UI;
 
@@ -9,17 +12,18 @@ namespace NotizenWinUI.UI.Popups;
 
 /// <summary>
 /// 1:1 NoteApp v1.6.4 floating bubble popup at a tapped Washi-Tape (<c>#tapeMenu</c>):
-/// cover/uncover toggle switch, trash delete button, tape color swatches, and 7 pattern buttons
-/// (motif patterns automatically include their signature color).
+/// animated cover/uncover toggle switch, trash delete button with danger hover, tape color swatches,
+/// and 7 tilted pattern buttons (motif patterns automatically carry their signature color).
 /// </summary>
 public sealed partial class TapeBubblePopup : UserControl
 {
     private bool _darkMode;
+    private bool _deleteHovered;
     private string _colorKey = "#8ec5ef";
     private TapePattern _pattern = TapePattern.Streifen;
     private bool _isCovered = true;
 
-    private readonly List<(Button Button, string ColorHex)> _colorButtons = new();
+    private readonly List<(Button Button, Border Ring, Border Inner, string ColorHex)> _colorButtons = new();
     private readonly List<(TapePattern Pattern, CanvasControl Canvas, float Tilt)> _patternCanvases = new();
 
     public string? TapeId { get; private set; }
@@ -42,6 +46,9 @@ public sealed partial class TapeBubblePopup : UserControl
 
     public void BindTape(StrokeItem tape, bool darkMode)
     {
+        bool sameTape = string.Equals(TapeId, tape.Id, StringComparison.Ordinal);
+        bool coverChanged = sameTape && _isCovered != tape.IsTapeCovered;
+
         TapeId = tape.Id;
         _colorKey = tape.ColorKey;
         _pattern = tape.TapePattern ?? TapePattern.Uni;
@@ -49,7 +56,7 @@ public sealed partial class TapeBubblePopup : UserControl
         _darkMode = darkMode;
 
         ApplyTheme(darkMode);
-        SyncState();
+        SyncState(animateSwitch: coverChanged);
     }
 
     public void ApplyTheme(bool darkMode)
@@ -60,9 +67,11 @@ public sealed partial class TapeBubblePopup : UserControl
         TxtCover.Foreground = PopupThemeHelper.Brush(PopupThemeHelper.TextColor(darkMode));
         SepBorder.Background = PopupThemeHelper.Brush(PopupThemeHelper.BorderColor(darkMode));
         DividerBorder.Background = PopupThemeHelper.Brush(PopupThemeHelper.BorderColor(darkMode));
-        DeleteIconPath.Stroke = PopupThemeHelper.Brush(PopupThemeHelper.MutedColor(darkMode));
+        DeleteIconPath.Stroke = PopupThemeHelper.Brush(_deleteHovered
+            ? PopupThemeHelper.DangerColor(darkMode)
+            : PopupThemeHelper.MutedColor(darkMode));
 
-        SyncState();
+        SyncState(animateSwitch: false);
     }
 
     private void BuildColorButtons()
@@ -107,16 +116,18 @@ public sealed partial class TapeBubblePopup : UserControl
                 Content = ring
             };
             ToolTipService.SetToolTip(btn, "Dieses Tape in dieser Farbe");
+            PopupThemeHelper.AttachHoverScale(btn, 1.12f);
             btn.Click += (_, _) =>
             {
                 if (string.IsNullOrEmpty(TapeId)) return;
+                PopupThemeHelper.AnimatePopBounce(btn, 0.76f);
                 _colorKey = hex;
-                SyncState();
+                SyncState(animateSwitch: false);
                 ColorChanged?.Invoke(TapeId, hex);
             };
 
             ColorsPanel.Children.Add(btn);
-            _colorButtons.Add((btn, hex));
+            _colorButtons.Add((btn, ring, inner, hex));
         }
     }
 
@@ -151,13 +162,14 @@ public sealed partial class TapeBubblePopup : UserControl
                 Content = cv
             };
             ToolTipService.SetToolTip(btn, desc.DisplayName);
+            PopupThemeHelper.AttachHoverLift(btn, cv, -1.5f);
             btn.Click += (_, _) =>
             {
                 if (string.IsNullOrEmpty(TapeId)) return;
                 _pattern = desc.Pattern;
                 if (desc.DefaultColorHex != null)
                     _colorKey = desc.DefaultColorHex;
-                SyncState();
+                SyncState(animateSwitch: false);
                 PatternChanged?.Invoke(TapeId, desc.Pattern, desc.DefaultColorHex);
             };
 
@@ -166,27 +178,23 @@ public sealed partial class TapeBubblePopup : UserControl
         }
     }
 
-    private void SyncState()
+    private void SyncState(bool animateSwitch)
     {
         SwitchTrack.Background = PopupThemeHelper.Brush(_isCovered
             ? PopupThemeHelper.AccentColor(_darkMode)
             : PopupThemeHelper.BorderColor(_darkMode));
-        SwitchThumb.HorizontalAlignment = _isCovered ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+        PopupThemeHelper.AnimateSlideX(SwitchThumb, _isCovered ? 16f : 0f, animate: animateSwitch);
         ToolTipService.SetToolTip(BtnCover, _isCovered ? "Dieses Tape aufdecken" : "Dieses Tape wieder abdecken");
 
-        Color accent = PopupThemeHelper.AccentColor(_darkMode);
-        Color transparent = Color.FromArgb(0, 0, 0, 0);
-        Color subtle = PopupThemeHelper.SubtleRingColor(_darkMode);
+        var accentBrush = PopupThemeHelper.Brush(PopupThemeHelper.AccentColor(_darkMode));
+        var transparentBrush = PopupThemeHelper.Brush(Color.FromArgb(0, 0, 0, 0));
+        var subtleBrush = PopupThemeHelper.Brush(PopupThemeHelper.SubtleRingColor(_darkMode));
 
         for (int i = 0; i < _colorButtons.Count; i++)
         {
             bool active = string.Equals(_colorButtons[i].ColorHex, _colorKey, StringComparison.OrdinalIgnoreCase);
-            if (_colorButtons[i].Button.Content is Border ring)
-            {
-                ring.BorderBrush = PopupThemeHelper.Brush(active ? accent : transparent);
-                if (ring.Child is Border inner)
-                    inner.BorderBrush = PopupThemeHelper.Brush(subtle);
-            }
+            _colorButtons[i].Ring.BorderBrush = active ? accentBrush : transparentBrush;
+            _colorButtons[i].Inner.BorderBrush = subtleBrush;
         }
 
         HeaderSwatchCanvas.Invalidate();
@@ -197,16 +205,7 @@ public sealed partial class TapeBubblePopup : UserControl
     private void HeaderSwatchCanvas_Draw(CanvasControl sender, CanvasDrawEventArgs args)
     {
         Color col = AppPalette.ResolveColor(_colorKey, _darkMode);
-        PopupPreviewRenderer.DrawTapeSwatch(
-            args.DrawingSession,
-            sender,
-            _pattern,
-            col,
-            (float)sender.ActualWidth,
-            (float)sender.ActualHeight,
-            selected: false,
-            _darkMode,
-            tiltDegrees: -4f);
+        DrawSwatchWithTilt(sender, args, _pattern, col, selected: false, tilt: -4f);
     }
 
     private void DrawPatternSwatch(CanvasControl sender, CanvasDrawEventArgs args, TapePattern pat, float tilt)
@@ -214,12 +213,32 @@ public sealed partial class TapeBubblePopup : UserControl
         bool selected = _pattern == pat;
         string colKey = pat.DefaultMotifColorHex() ?? _colorKey;
         Color col = AppPalette.ResolveColor(colKey, _darkMode);
+        DrawSwatchWithTilt(sender, args, pat, col, selected, tilt);
+    }
+
+    private void DrawSwatchWithTilt(
+        CanvasControl sender,
+        CanvasDrawEventArgs args,
+        TapePattern pat,
+        Color col,
+        bool selected,
+        float tilt)
+    {
         float w = (float)sender.ActualWidth;
         float h = (float)sender.ActualHeight;
 
         if (CustomTapeSwatchRenderer != null)
         {
+            args.DrawingSession.Clear(Color.FromArgb(0, 0, 0, 0));
+            Matrix3x2 saved = args.DrawingSession.Transform;
+            if (MathF.Abs(tilt) > 0.01f)
+            {
+                args.DrawingSession.Transform = Matrix3x2.CreateRotation(
+                    tilt * MathF.PI / 180f,
+                    new Vector2(w * 0.5f, h * 0.5f)) * saved;
+            }
             CustomTapeSwatchRenderer(args.DrawingSession, sender, pat, col, w, h, selected, _darkMode);
+            args.DrawingSession.Transform = saved;
         }
         else
         {
@@ -231,7 +250,7 @@ public sealed partial class TapeBubblePopup : UserControl
     {
         if (string.IsNullOrEmpty(TapeId)) return;
         _isCovered = !_isCovered;
-        SyncState();
+        SyncState(animateSwitch: true);
         CoverToggled?.Invoke(TapeId, _isCovered);
     }
 
@@ -239,5 +258,18 @@ public sealed partial class TapeBubblePopup : UserControl
     {
         if (string.IsNullOrEmpty(TapeId)) return;
         DeleteRequested?.Invoke(TapeId);
+    }
+
+    private void BtnDelete_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer.PointerDeviceType == PointerDeviceType.Touch) return;
+        _deleteHovered = true;
+        DeleteIconPath.Stroke = PopupThemeHelper.Brush(PopupThemeHelper.DangerColor(_darkMode));
+    }
+
+    private void BtnDelete_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        _deleteHovered = false;
+        DeleteIconPath.Stroke = PopupThemeHelper.Brush(PopupThemeHelper.MutedColor(_darkMode));
     }
 }

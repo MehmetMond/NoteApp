@@ -9,7 +9,11 @@
             MaxWidth="436"
             CornerRadius="14"
             BorderThickness="1"
-            Padding="10,10,10,8">
+            Padding="10,10,10,8"
+            Translation="0,0,16">
+        <Border.Shadow>
+            <ThemeShadow/>
+        </Border.Shadow>
         <StackPanel Spacing="0">
             <!-- Section header -->
             <TextBlock x:Name="TxtHeader"

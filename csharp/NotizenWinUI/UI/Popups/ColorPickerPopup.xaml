@@ -51,8 +51,8 @@
                                       PointerPressed="FieldCanvas_PointerPressed"
                                       PointerMoved="FieldCanvas_PointerMoved"
                                       PointerReleased="FieldCanvas_PointerReleased"
-                                      PointerCanceled="FieldCanvas_PointerReleased"
-                                      PointerCaptureLost="FieldCanvas_PointerReleased"/>
+                                      PointerCanceled="FieldCanvas_PointerCanceled"
+                                      PointerCaptureLost="FieldCanvas_PointerCanceled"/>
 
                 <!-- Hue spectrum slider (0..360 deg) -->
                 <canvas:CanvasControl x:Name="HueCanvas"
@@ -62,8 +62,8 @@
                                       PointerPressed="HueCanvas_PointerPressed"
                                       PointerMoved="HueCanvas_PointerMoved"
                                       PointerReleased="HueCanvas_PointerReleased"
-                                      PointerCanceled="HueCanvas_PointerReleased"
-                                      PointerCaptureLost="HueCanvas_PointerReleased"/>
+                                      PointerCanceled="HueCanvas_PointerCanceled"
+                                      PointerCaptureLost="HueCanvas_PointerCanceled"/>
 
                 <!-- Recent custom colors row -->
                 <TextBlock x:Name="TxtRecentLabel"

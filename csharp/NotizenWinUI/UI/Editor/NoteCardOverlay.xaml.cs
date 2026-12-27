@@ -64,9 +64,13 @@ public sealed partial class NoteCardOverlay : UserControl
         public TapePattern TapePattern { get; init; } = TapePattern.Streifen;
         public string? AttachedToId { get; set; }
         public bool IsStraight { get; set; }
+        public int LiveDrawnIndex { get; set; }
+        public bool HasPrevDir { get; set; }
+        public Vector2 PrevDir { get; set; }
 
         public bool IsHighlighter => Tool == NoteCardToolKind.Highlighter;
         public bool IsTape => Tool == NoteCardToolKind.Tape;
+        public bool UseIncrementalPen => !IsErase && !IsTape && !IsHighlighter && !IsStraight;
     }
 
     private sealed class PinchState
@@ -76,10 +80,13 @@ public sealed partial class NoteCardOverlay : UserControl
         public required Vector2 AnchorInk { get; init; }
     }
 
+    private static readonly float Cos20 = MathF.Cos(20f * MathF.PI / 180f);
+
     // UI guard initialized true BEFORE InitializeComponent()
     private bool _updatingUi = true;
     private bool _darkMode;
     private bool _isOpen;
+    private bool _isClosing;
     private bool _isGlance;
     private bool _isPaletteOpen;
 
@@ -99,15 +106,31 @@ public sealed partial class NoteCardOverlay : UserControl
     private float _ncPanX;
     private float _ncPanY;
 
-    // Single opaque CanvasSwapChainPanel + _sceneCache rendering state
+    // Single opaque CanvasSwapChainPanel + _sceneCache + O(1) incremental _liveStrokeTarget
     private CanvasDevice? _device;
     private CanvasSwapChain? _swapChain;
     private CanvasRenderTarget? _sceneCache;
+    private CanvasRenderTarget? _liveStrokeTarget;
+    private bool _liveTargetHasContent;
     private bool _sceneCacheDirty = true;
     private bool _swapChainLoaded;
     private float _surfaceW;
     private float _surfaceH;
     private float _dpiScale = 1f;
+
+    // VSync-paced pan/zoom coalescing (attached ONLY while _framePending == true -> 0% idle GPU)
+    private bool _vsyncAttached;
+    private bool _framePending;
+
+    // Animation cancellation tokens & storyboards
+    private int _cardAnimGen;
+    private int _backdropAnimGen;
+    private int _paletteAnimGen;
+    private int _viewerAnimGen;
+    private Storyboard? _cardStoryboard;
+    private Storyboard? _backdropStoryboard;
+    private Storyboard? _paletteStoryboard;
+    private Storyboard? _viewerStoryboard;
 
     private BackgroundRenderer _bgRenderer = new();
     private TapeEngine _tapeEngine = new();
@@ -161,6 +184,7 @@ public sealed partial class NoteCardOverlay : UserControl
         InitializeComponent();
         SetupHoldTimer();
         ApplyThemeInternal(false);
+        AttachButtonHoverEffects();
         UpdateToolButtonVisual();
         UpdateGrowButtonVisual();
         Unloaded += NoteCardOverlay_Unloaded;
@@ -179,9 +203,10 @@ public sealed partial class NoteCardOverlay : UserControl
         ArgumentNullException.ThrowIfNull(noteItem);
         ArgumentNullException.ThrowIfNull(doc);
 
-        if (_isOpen)
+        if (_isOpen || _isClosing)
             Close();
 
+        CancelAllAnimations();
         _noteItem = noteItem;
         _workingNote = (noteItem.Note ?? new NoteCardData()).Clone();
         _anchorScreenRect = anchorScreenRect;
@@ -189,10 +214,12 @@ public sealed partial class NoteCardOverlay : UserControl
         _imageStore = imageStore;
         _darkMode = doc.DarkMode;
         _isOpen = true;
+        _isClosing = false;
         _isGlance = false;
         _isPaletteOpen = false;
         _viewerIndex = -1;
         _activeDraw = null;
+        _liveTargetHasContent = false;
         _activeTouches.Clear();
         _pinch = null;
         _holdTimer?.Stop();
@@ -208,6 +235,8 @@ public sealed partial class NoteCardOverlay : UserControl
             ImageViewerOverlay.Visibility = Visibility.Collapsed;
             Backdrop.Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
             Backdrop.Opacity = 1.0;
+            CardBorder.Opacity = 1.0;
+            ResetCardTransform();
 
             ApplyCompactOrGlanceLayout(animate: false);
             UpdateToolButtonVisual();
@@ -227,6 +256,7 @@ public sealed partial class NoteCardOverlay : UserControl
         {
             if (!_isOpen) return;
             PlaceCompactCard();
+            PlayCardPopIn();
             EnsureSwapChainAndPresent();
         });
     }
@@ -243,19 +273,118 @@ public sealed partial class NoteCardOverlay : UserControl
     }
 
     /// <summary>
-    /// Syncs edits to the model, hides the overlay, and raises <see cref="NoteSaved"/>.
+    /// Synchronously syncs edits to the model, hides the overlay immediately, and raises <see cref="NoteSaved"/>.
+    /// Used when programmatically closing (e.g., navigating Back to Book or closing the window).
     /// </summary>
     public void Close()
     {
-        if (!_isOpen || _noteItem == null)
+        if ((!_isOpen && !_isClosing) || _noteItem == null)
             return;
 
+        CancelAllAnimations();
         SyncToModel();
         StrokeItem savedItem = _noteItem;
         bool isEmpty = savedItem.Note == null || savedItem.Note.IsEmpty;
 
         HideInternal();
         NoteSaved?.Invoke(savedItem, isEmpty);
+    }
+
+    /// <summary>
+    /// Handles Escape in priority order: close image lightbox -> close inline palette ->
+    /// exit Glance fullscreen -> smoothly save &amp; close card.
+    /// </summary>
+    public bool HandleEscapeKey()
+    {
+        if (!_isOpen || _isClosing)
+            return false;
+
+        if (ImageViewerOverlay.Visibility == Visibility.Visible)
+        {
+            CloseImageViewer();
+            return true;
+        }
+
+        if (_isPaletteOpen)
+        {
+            ClosePalette();
+            return true;
+        }
+
+        if (_isGlance)
+        {
+            SetGlance(false);
+            return true;
+        }
+
+        CloseAnimated(forceDelete: false);
+        return true;
+    }
+
+    private void CloseAnimated(bool forceDelete)
+    {
+        if (!_isOpen || _isClosing || _noteItem == null)
+            return;
+
+        if (!forceDelete)
+            SyncToModel();
+
+        StrokeItem savedItem = _noteItem;
+        bool isDeleted = forceDelete || savedItem.Note == null || savedItem.Note.IsEmpty;
+
+        if (!AnimationsEnabled())
+        {
+            CancelAllAnimations();
+            HideInternal();
+            NoteSaved?.Invoke(savedItem, isDeleted);
+            return;
+        }
+
+        _isClosing = true;
+        _isOpen = false;
+        _holdTimer?.Stop();
+        DetachVsync();
+
+        int gen = ++_cardAnimGen;
+        _cardStoryboard?.Stop();
+
+        CardBorder.RenderTransformOrigin = new Point(0.5, 0.5);
+        CardTransform.TranslateX = 0;
+        CardTransform.TranslateY = 0;
+        CardTransform.ScaleX = 1.0;
+        CardTransform.ScaleY = 1.0;
+
+        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+        var dur = new Duration(TimeSpan.FromMilliseconds(130));
+        var sb = new Storyboard();
+
+        void AddAnim(DependencyObject target, string prop, double from, double to)
+        {
+            var anim = new DoubleAnimation { From = from, To = to, Duration = dur, EasingFunction = ease };
+            Storyboard.SetTarget(anim, target);
+            Storyboard.SetTargetProperty(anim, prop);
+            sb.Children.Add(anim);
+        }
+
+        AddAnim(CardTransform, "ScaleX", 1.0, 0.94);
+        AddAnim(CardTransform, "ScaleY", 1.0, 0.94);
+        AddAnim(CardBorder, "Opacity", CardBorder.Opacity, 0.0);
+
+        if (_isGlance)
+        {
+            AddAnim(Backdrop, "Opacity", Backdrop.Opacity, 0.0);
+        }
+
+        sb.Completed += (_, _) =>
+        {
+            if (gen != _cardAnimGen) return;
+            _cardStoryboard = null;
+            HideInternal();
+            NoteSaved?.Invoke(savedItem, isDeleted);
+        };
+
+        _cardStoryboard = sb;
+        sb.Begin();
     }
 
     /// <summary>
@@ -353,13 +482,16 @@ public sealed partial class NoteCardOverlay : UserControl
     private void HideInternal()
     {
         _isOpen = false;
+        _isClosing = false;
         _isGlance = false;
         _isPaletteOpen = false;
         _viewerIndex = -1;
         _activeDraw = null;
+        _liveTargetHasContent = false;
         _activeTouches.Clear();
         _pinch = null;
         _holdTimer?.Stop();
+        DetachVsync();
         _imageLoadGeneration++;
         _noteItem = null;
 
@@ -370,6 +502,10 @@ public sealed partial class NoteCardOverlay : UserControl
             NcPalettePanel.Visibility = Visibility.Collapsed;
             ImageViewerOverlay.Visibility = Visibility.Collapsed;
             ViewerImage.Source = null;
+            CardBorder.Opacity = 1.0;
+            ResetCardTransform();
+            Backdrop.Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
+            Backdrop.Opacity = 1.0;
             RootOverlay.Visibility = Visibility.Collapsed;
             ImageStripPanel.Children.Clear();
             _stripThumbCache.Clear();
@@ -378,6 +514,22 @@ public sealed partial class NoteCardOverlay : UserControl
         {
             _updatingUi = false;
         }
+    }
+
+    private void CancelAllAnimations()
+    {
+        _cardAnimGen++;
+        _backdropAnimGen++;
+        _paletteAnimGen++;
+        _viewerAnimGen++;
+        _cardStoryboard?.Stop();
+        _cardStoryboard = null;
+        _backdropStoryboard?.Stop();
+        _backdropStoryboard = null;
+        _paletteStoryboard?.Stop();
+        _paletteStoryboard = null;
+        _viewerStoryboard?.Stop();
+        _viewerStoryboard = null;
     }
 
     // =========================================================================
@@ -499,17 +651,15 @@ public sealed partial class NoteCardOverlay : UserControl
             InkSurfaceBorder.MinHeight = 160;
             InkSurfaceBorder.VerticalAlignment = VerticalAlignment.Stretch;
 
-            // Translucent dark backdrop (#ncDim) — solid translucent SolidColorBrush, NO AcrylicBrush
-            Backdrop.Background = new SolidColorBrush(Color.FromArgb(90, 0, 0, 0));
+            // Translucent dark backdrop (#ncDim: 0 -> 0.45) — solid SolidColorBrush, NO AcrylicBrush
+            AnimateBackdropDim(show: true, animate: animate);
             if (animate && AnimationsEnabled())
             {
-                AnimateOpacity(Backdrop, 0.0, 1.0, 200);
                 if (fromRect.HasValue)
                     AnimateCardTransition(fromRect.Value, new Rect(targetX, targetY, targetW, targetH));
             }
             else
             {
-                Backdrop.Opacity = 1.0;
                 ResetCardTransform();
             }
         }
@@ -574,15 +724,13 @@ public sealed partial class NoteCardOverlay : UserControl
             BtnNcClear.Padding = new Thickness(6, 8, 6, 8);
             BtnNcDel.Padding = new Thickness(6, 8, 6, 8);
 
-            Backdrop.Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
-            Backdrop.Opacity = 1.0;
+            AnimateBackdropDim(show: false, animate: animate);
 
-            PlaceCompactCard();
+            Rect compactTarget = PlaceCompactCard();
 
             if (animate && fromRect.HasValue && AnimationsEnabled())
             {
-                Rect r1 = GetCurrentCardRect();
-                AnimateCardTransition(fromRect.Value, r1);
+                AnimateCardTransition(fromRect.Value, compactTarget);
             }
             else
             {
@@ -591,19 +739,20 @@ public sealed partial class NoteCardOverlay : UserControl
         }
     }
 
-    private void PlaceCompactCard()
+    private Rect PlaceCompactCard()
     {
-        if (!_isOpen || _isGlance) return;
+        if (!_isOpen || _isGlance) return GetCurrentCardRect();
 
         double hostW = RootOverlay.ActualWidth > 1 ? RootOverlay.ActualWidth : 1280;
         double hostH = RootOverlay.ActualHeight > 1 ? RootOverlay.ActualHeight : 800;
         double top = TopSafeInset;
 
+        double targetW = Math.Min(320, Math.Max(240, hostW - 16));
         CardBorder.MaxHeight = Math.Max(180, hostH - top - 8);
-        CardBorder.Measure(new Size(CardBorder.Width > 1 ? CardBorder.Width : 320, CardBorder.MaxHeight));
+        CardBorder.Measure(new Size(targetW, CardBorder.MaxHeight));
 
-        double w = CardBorder.ActualWidth > 1 ? CardBorder.ActualWidth : Math.Max(240, CardBorder.DesiredSize.Width);
-        double h = CardBorder.ActualHeight > 1 ? CardBorder.ActualHeight : Math.Max(220, CardBorder.DesiredSize.Height);
+        double w = targetW;
+        double h = Math.Min(CardBorder.MaxHeight, Math.Max(220, CardBorder.DesiredSize.Height));
 
         double y = _anchorScreenRect.Bottom + 12.0;
         if (y + h > hostH - 8.0)
@@ -612,8 +761,10 @@ public sealed partial class NoteCardOverlay : UserControl
             y = Math.Clamp(hostH - h - 8.0, top, Math.Max(top, hostH - 8.0));
 
         double x = Math.Clamp(_anchorScreenRect.Left, 8.0, Math.Max(8.0, hostW - w - 8.0));
+        double finalY = Math.Max(top, y);
         Canvas.SetLeft(CardBorder, x);
-        Canvas.SetTop(CardBorder, Math.Max(top, y));
+        Canvas.SetTop(CardBorder, finalY);
+        return new Rect(x, finalY, w, h);
     }
 
     private void UpdateGrowButtonVisual()
@@ -623,13 +774,138 @@ public sealed partial class NoteCardOverlay : UserControl
         NcGrowIconPath.Data = CreateGrowOrShrinkGeometry(_isGlance);
     }
 
+    private void PlayCardPopIn()
+    {
+        int gen = ++_cardAnimGen;
+        _cardStoryboard?.Stop();
+        _cardStoryboard = null;
+
+        if (!AnimationsEnabled())
+        {
+            CardBorder.Opacity = 1.0;
+            ResetCardTransform();
+            return;
+        }
+
+        CardBorder.RenderTransformOrigin = new Point(0.5, 0.2);
+        CardBorder.Opacity = 0.0;
+        CardTransform.TranslateX = 0;
+        CardTransform.TranslateY = -6;
+        CardTransform.ScaleX = 0.90;
+        CardTransform.ScaleY = 0.90;
+
+        var scaleEase = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.22 };
+        var fadeEase = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var scaleDur = new Duration(TimeSpan.FromMilliseconds(210));
+        var fadeDur = new Duration(TimeSpan.FromMilliseconds(150));
+
+        var sb = new Storyboard();
+
+        void Add(DependencyObject t, string p, double from, double to, Duration d, EasingFunctionBase e)
+        {
+            var a = new DoubleAnimation { From = from, To = to, Duration = d, EasingFunction = e };
+            Storyboard.SetTarget(a, t);
+            Storyboard.SetTargetProperty(a, p);
+            sb.Children.Add(a);
+        }
+
+        Add(CardTransform, "ScaleX", 0.90, 1.0, scaleDur, scaleEase);
+        Add(CardTransform, "ScaleY", 0.90, 1.0, scaleDur, scaleEase);
+        Add(CardTransform, "TranslateY", -6.0, 0.0, scaleDur, fadeEase);
+        Add(CardBorder, "Opacity", 0.0, 1.0, fadeDur, fadeEase);
+
+        sb.Completed += (_, _) =>
+        {
+            if (gen != _cardAnimGen) return;
+            _cardStoryboard = null;
+            CardBorder.RenderTransformOrigin = new Point(0, 0);
+            ResetCardTransform();
+        };
+
+        _cardStoryboard = sb;
+        sb.Begin();
+    }
+
+    private void AnimateBackdropDim(bool show, bool animate)
+    {
+        int gen = ++_backdropAnimGen;
+        _backdropStoryboard?.Stop();
+        _backdropStoryboard = null;
+
+        if (show)
+        {
+            Backdrop.Background = new SolidColorBrush(Color.FromArgb(255, 0, 0, 0));
+            if (!animate || !AnimationsEnabled())
+            {
+                Backdrop.Opacity = 0.45;
+                return;
+            }
+
+            Backdrop.Opacity = 0.0;
+            var sb = new Storyboard();
+            var anim = new DoubleAnimation
+            {
+                From = 0.0,
+                To = 0.45,
+                Duration = new Duration(TimeSpan.FromMilliseconds(220)),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            };
+            Storyboard.SetTarget(anim, Backdrop);
+            Storyboard.SetTargetProperty(anim, "Opacity");
+            sb.Children.Add(anim);
+            sb.Completed += (_, _) =>
+            {
+                if (gen == _backdropAnimGen) _backdropStoryboard = null;
+            };
+            _backdropStoryboard = sb;
+            sb.Begin();
+        }
+        else
+        {
+            if (!animate || !AnimationsEnabled())
+            {
+                Backdrop.Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
+                Backdrop.Opacity = 1.0;
+                return;
+            }
+
+            var sb = new Storyboard();
+            var anim = new DoubleAnimation
+            {
+                From = Backdrop.Opacity,
+                To = 0.0,
+                Duration = new Duration(TimeSpan.FromMilliseconds(170)),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn }
+            };
+            Storyboard.SetTarget(anim, Backdrop);
+            Storyboard.SetTargetProperty(anim, "Opacity");
+            sb.Children.Add(anim);
+            sb.Completed += (_, _) =>
+            {
+                if (gen != _backdropAnimGen) return;
+                _backdropStoryboard = null;
+                Backdrop.Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
+                Backdrop.Opacity = 1.0;
+            };
+            _backdropStoryboard = sb;
+            sb.Begin();
+        }
+    }
+
     private void AnimateCardTransition(Rect fromRect, Rect toRect)
     {
+        int gen = ++_cardAnimGen;
+        _cardStoryboard?.Stop();
+        _cardStoryboard = null;
+
         if (toRect.Width < 1 || toRect.Height < 1)
         {
             ResetCardTransform();
             return;
         }
+
+        CardBorder.RenderTransformOrigin = new Point(0, 0);
+        CardBorder.Opacity = 1.0;
 
         double dx = fromRect.X - toRect.X;
         double dy = fromRect.Y - toRect.Y;
@@ -641,8 +917,8 @@ public sealed partial class NoteCardOverlay : UserControl
         CardTransform.ScaleX = sx;
         CardTransform.ScaleY = sy;
 
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var dur = new Duration(TimeSpan.FromMilliseconds(220));
+        var ease = new ExponentialEase { EasingMode = EasingMode.EaseOut, Exponent = 5.0 };
+        var dur = new Duration(TimeSpan.FromMilliseconds(260));
         var sb = new Storyboard();
 
         void AddAnim(string prop, double from, double to)
@@ -657,6 +933,15 @@ public sealed partial class NoteCardOverlay : UserControl
         AddAnim("TranslateY", dy, 0);
         AddAnim("ScaleX", sx, 1);
         AddAnim("ScaleY", sy, 1);
+
+        sb.Completed += (_, _) =>
+        {
+            if (gen != _cardAnimGen) return;
+            _cardStoryboard = null;
+            ResetCardTransform();
+        };
+
+        _cardStoryboard = sb;
         sb.Begin();
     }
 
@@ -666,22 +951,6 @@ public sealed partial class NoteCardOverlay : UserControl
         CardTransform.TranslateY = 0;
         CardTransform.ScaleX = 1;
         CardTransform.ScaleY = 1;
-    }
-
-    private static void AnimateOpacity(UIElement target, double from, double to, int ms)
-    {
-        var sb = new Storyboard();
-        var anim = new DoubleAnimation
-        {
-            From = from,
-            To = to,
-            Duration = new Duration(TimeSpan.FromMilliseconds(ms)),
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-        };
-        Storyboard.SetTarget(anim, target);
-        Storyboard.SetTargetProperty(anim, "Opacity");
-        sb.Children.Add(anim);
-        sb.Begin();
     }
 
     private static bool AnimationsEnabled()
@@ -721,6 +990,7 @@ public sealed partial class NoteCardOverlay : UserControl
 
         int gen = ++_imageLoadGeneration;
         bool many = count > 1;
+        ImageStripPanel.HorizontalAlignment = many ? HorizontalAlignment.Left : HorizontalAlignment.Center;
         double thumbH = _isGlance ? (many ? 96 : 120) : (many ? 108 : 168);
         double maxW = _isGlance ? (many ? 180 : 240) : (many ? 180 : 292);
 
@@ -799,7 +1069,7 @@ public sealed partial class NoteCardOverlay : UserControl
         }
 
         if (!_isGlance)
-            DispatcherQueue.TryEnqueue(PlaceCompactCard);
+            DispatcherQueue.TryEnqueue(() => PlaceCompactCard());
     }
 
     private async Task LoadStripThumbnailAsync(string imgId, Image targetImage, int generation)
@@ -827,16 +1097,113 @@ public sealed partial class NoteCardOverlay : UserControl
     {
         if (!_isOpen || _workingNote.ImageIds.Count == 0) return;
 
+        int gen = ++_viewerAnimGen;
+        _viewerStoryboard?.Stop();
+        _viewerStoryboard = null;
+
         _viewerIndex = Math.Clamp(index, 0, _workingNote.ImageIds.Count - 1);
         ImageViewerOverlay.Visibility = Visibility.Visible;
+
+        if (AnimationsEnabled())
+        {
+            ImageViewerOverlay.Opacity = 0.0;
+            ViewerImageTransform.ScaleX = 0.93;
+            ViewerImageTransform.ScaleY = 0.93;
+
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            var dur = new Duration(TimeSpan.FromMilliseconds(190));
+            var sb = new Storyboard();
+
+            var op = new DoubleAnimation { From = 0.0, To = 1.0, Duration = dur, EasingFunction = ease };
+            Storyboard.SetTarget(op, ImageViewerOverlay);
+            Storyboard.SetTargetProperty(op, "Opacity");
+
+            var sx = new DoubleAnimation { From = 0.93, To = 1.0, Duration = dur, EasingFunction = ease };
+            Storyboard.SetTarget(sx, ViewerImageTransform);
+            Storyboard.SetTargetProperty(sx, "ScaleX");
+
+            var sy = new DoubleAnimation { From = 0.93, To = 1.0, Duration = dur, EasingFunction = ease };
+            Storyboard.SetTarget(sy, ViewerImageTransform);
+            Storyboard.SetTargetProperty(sy, "ScaleY");
+
+            sb.Children.Add(op);
+            sb.Children.Add(sx);
+            sb.Children.Add(sy);
+            sb.Completed += (_, _) =>
+            {
+                if (gen == _viewerAnimGen) _viewerStoryboard = null;
+            };
+            _viewerStoryboard = sb;
+            sb.Begin();
+        }
+        else
+        {
+            ImageViewerOverlay.Opacity = 1.0;
+            ViewerImageTransform.ScaleX = 1.0;
+            ViewerImageTransform.ScaleY = 1.0;
+        }
+
         _ = RefreshViewerImageAsync();
     }
 
     private void CloseImageViewer()
     {
+        if (ImageViewerOverlay.Visibility != Visibility.Visible) return;
+
+        int gen = ++_viewerAnimGen;
+        _viewerStoryboard?.Stop();
+        _viewerStoryboard = null;
         _viewerIndex = -1;
-        ImageViewerOverlay.Visibility = Visibility.Collapsed;
-        ViewerImage.Source = null;
+
+        if (!AnimationsEnabled())
+        {
+            ImageViewerOverlay.Visibility = Visibility.Collapsed;
+            ViewerImage.Source = null;
+            return;
+        }
+
+        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+        var dur = new Duration(TimeSpan.FromMilliseconds(130));
+        var sb = new Storyboard();
+
+        var op = new DoubleAnimation { From = ImageViewerOverlay.Opacity, To = 0.0, Duration = dur, EasingFunction = ease };
+        Storyboard.SetTarget(op, ImageViewerOverlay);
+        Storyboard.SetTargetProperty(op, "Opacity");
+
+        var sx = new DoubleAnimation { From = ViewerImageTransform.ScaleX, To = 0.95, Duration = dur, EasingFunction = ease };
+        Storyboard.SetTarget(sx, ViewerImageTransform);
+        Storyboard.SetTargetProperty(sx, "ScaleX");
+
+        var sy = new DoubleAnimation { From = ViewerImageTransform.ScaleY, To = 0.95, Duration = dur, EasingFunction = ease };
+        Storyboard.SetTarget(sy, ViewerImageTransform);
+        Storyboard.SetTargetProperty(sy, "ScaleY");
+
+        sb.Children.Add(op);
+        sb.Children.Add(sx);
+        sb.Children.Add(sy);
+        sb.Completed += (_, _) =>
+        {
+            if (gen != _viewerAnimGen) return;
+            _viewerStoryboard = null;
+            ImageViewerOverlay.Visibility = Visibility.Collapsed;
+            ImageViewerOverlay.Opacity = 1.0;
+            ViewerImageTransform.ScaleX = 1.0;
+            ViewerImageTransform.ScaleY = 1.0;
+            ViewerImage.Source = null;
+        };
+        _viewerStoryboard = sb;
+        sb.Begin();
+    }
+
+    private void ImageViewerOverlay_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if (_workingNote.ImageIds.Count <= 1) return;
+        int delta = e.GetCurrentPoint(ImageViewerOverlay).Properties.MouseWheelDelta;
+        if (delta != 0)
+        {
+            e.Handled = true;
+            StepViewer(delta < 0 ? +1 : -1);
+        }
     }
 
     private async Task RefreshViewerImageAsync()
@@ -1123,9 +1490,7 @@ public sealed partial class NoteCardOverlay : UserControl
     private void BtnNcDel_Click(object sender, RoutedEventArgs e)
     {
         if (_updatingUi || !_isOpen || _cardPalmTouch || _noteItem == null) return;
-        StrokeItem deletedItem = _noteItem;
-        HideInternal();
-        NoteSaved?.Invoke(deletedItem, true);
+        CloseAnimated(forceDelete: true);
     }
 
     private void NoteTextBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -1133,7 +1498,7 @@ public sealed partial class NoteCardOverlay : UserControl
         if (_updatingUi || !_isOpen) return;
         _workingNote.Text = NoteTextBox.Text ?? string.Empty;
         if (!_isGlance)
-            DispatcherQueue.TryEnqueue(PlaceCompactCard);
+            DispatcherQueue.TryEnqueue(() => PlaceCompactCard());
     }
 
     private async void NoteTextBox_Paste(object sender, TextControlPasteEventArgs e)
@@ -1210,12 +1575,12 @@ public sealed partial class NoteCardOverlay : UserControl
 
     private void Backdrop_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (!_isOpen) return;
+        if (!_isOpen || _isClosing) return;
         if (e.Pointer.PointerDeviceType == PointerDeviceType.Touch && Environment.TickCount64 < _penActiveUntilMs)
             return;
 
         e.Handled = true;
-        Close();
+        CloseAnimated(forceDelete: false);
     }
 
     private async void RootOverlay_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
@@ -1224,12 +1589,6 @@ public sealed partial class NoteCardOverlay : UserControl
 
         if (ImageViewerOverlay.Visibility == Visibility.Visible)
         {
-            if (e.Key == VirtualKey.Escape)
-            {
-                e.Handled = true;
-                CloseImageViewer();
-                return;
-            }
             if (e.Key == VirtualKey.Left)
             {
                 e.Handled = true;
@@ -1246,16 +1605,8 @@ public sealed partial class NoteCardOverlay : UserControl
 
         if (e.Key == VirtualKey.Escape)
         {
-            e.Handled = true;
-            if (_isPaletteOpen)
-            {
-                _isPaletteOpen = false;
-                NcPalettePanel.Visibility = Visibility.Collapsed;
-            }
-            else
-            {
-                Close();
-            }
+            if (HandleEscapeKey())
+                e.Handled = true;
             return;
         }
 
@@ -1284,16 +1635,62 @@ public sealed partial class NoteCardOverlay : UserControl
     private void BtnNcTools_Click(object sender, RoutedEventArgs e)
     {
         if (_updatingUi || !_isOpen || _cardPalmTouch) return;
-        _isPaletteOpen = !_isPaletteOpen;
         if (_isPaletteOpen)
-        {
-            BuildPaletteContent();
-            NcPalettePanel.Visibility = Visibility.Visible;
-        }
+            ClosePalette();
         else
+            OpenPalette();
+    }
+
+    private void OpenPalette()
+    {
+        _isPaletteOpen = true;
+        BuildPaletteContent();
+
+        int gen = ++_paletteAnimGen;
+        _paletteStoryboard?.Stop();
+        _paletteStoryboard = null;
+
+        NcPalettePanel.Visibility = Visibility.Visible;
+
+        if (!AnimationsEnabled())
         {
-            NcPalettePanel.Visibility = Visibility.Collapsed;
+            NcPalettePanel.Opacity = 1.0;
+            PaletteTransform.ScaleX = 1.0;
+            PaletteTransform.ScaleY = 1.0;
+            return;
         }
+
+        NcPalettePanel.Opacity = 0.0;
+        PaletteTransform.ScaleX = 0.88;
+        PaletteTransform.ScaleY = 0.88;
+
+        var scaleEase = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.25 };
+        var fadeEase = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var scaleDur = new Duration(TimeSpan.FromMilliseconds(185));
+        var fadeDur = new Duration(TimeSpan.FromMilliseconds(130));
+        var sb = new Storyboard();
+
+        var sx = new DoubleAnimation { From = 0.88, To = 1.0, Duration = scaleDur, EasingFunction = scaleEase };
+        Storyboard.SetTarget(sx, PaletteTransform);
+        Storyboard.SetTargetProperty(sx, "ScaleX");
+
+        var sy = new DoubleAnimation { From = 0.88, To = 1.0, Duration = scaleDur, EasingFunction = scaleEase };
+        Storyboard.SetTarget(sy, PaletteTransform);
+        Storyboard.SetTargetProperty(sy, "ScaleY");
+
+        var op = new DoubleAnimation { From = 0.0, To = 1.0, Duration = fadeDur, EasingFunction = fadeEase };
+        Storyboard.SetTarget(op, NcPalettePanel);
+        Storyboard.SetTargetProperty(op, "Opacity");
+
+        sb.Children.Add(sx);
+        sb.Children.Add(sy);
+        sb.Children.Add(op);
+        sb.Completed += (_, _) =>
+        {
+            if (gen == _paletteAnimGen) _paletteStoryboard = null;
+        };
+        _paletteStoryboard = sb;
+        sb.Begin();
     }
 
     private void UpdateToolButtonVisual()
@@ -1568,8 +1965,50 @@ public sealed partial class NoteCardOverlay : UserControl
 
     private void ClosePalette()
     {
+        if (!_isPaletteOpen && NcPalettePanel.Visibility != Visibility.Visible)
+            return;
+
         _isPaletteOpen = false;
-        NcPalettePanel.Visibility = Visibility.Collapsed;
+        int gen = ++_paletteAnimGen;
+        _paletteStoryboard?.Stop();
+        _paletteStoryboard = null;
+
+        if (!AnimationsEnabled())
+        {
+            NcPalettePanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+        var dur = new Duration(TimeSpan.FromMilliseconds(110));
+        var sb = new Storyboard();
+
+        var sx = new DoubleAnimation { From = PaletteTransform.ScaleX, To = 0.90, Duration = dur, EasingFunction = ease };
+        Storyboard.SetTarget(sx, PaletteTransform);
+        Storyboard.SetTargetProperty(sx, "ScaleX");
+
+        var sy = new DoubleAnimation { From = PaletteTransform.ScaleY, To = 0.90, Duration = dur, EasingFunction = ease };
+        Storyboard.SetTarget(sy, PaletteTransform);
+        Storyboard.SetTargetProperty(sy, "ScaleY");
+
+        var op = new DoubleAnimation { From = NcPalettePanel.Opacity, To = 0.0, Duration = dur, EasingFunction = ease };
+        Storyboard.SetTarget(op, NcPalettePanel);
+        Storyboard.SetTargetProperty(op, "Opacity");
+
+        sb.Children.Add(sx);
+        sb.Children.Add(sy);
+        sb.Children.Add(op);
+        sb.Completed += (_, _) =>
+        {
+            if (gen != _paletteAnimGen) return;
+            _paletteStoryboard = null;
+            NcPalettePanel.Visibility = Visibility.Collapsed;
+            NcPalettePanel.Opacity = 1.0;
+            PaletteTransform.ScaleX = 1.0;
+            PaletteTransform.ScaleY = 1.0;
+        };
+        _paletteStoryboard = sb;
+        sb.Begin();
     }
 
     private WriteableBitmap? RenderTapePatternSwatch(TapePattern pattern, bool selected, string activeTapeColor)
@@ -1679,6 +2118,9 @@ public sealed partial class NoteCardOverlay : UserControl
                 _swapChain.ResizeBuffers(w, h, dpi);
                 _sceneCache?.Dispose();
                 _sceneCache = null;
+                _liveStrokeTarget?.Dispose();
+                _liveStrokeTarget = null;
+                _liveTargetHasContent = false;
                 _sceneCacheDirty = true;
             }
 
@@ -1829,6 +2271,182 @@ public sealed partial class NoteCardOverlay : UserControl
         }
     }
 
+    private void RequestVsyncPresent()
+    {
+        if (!_isOpen) return;
+        _framePending = true;
+        if (!_vsyncAttached)
+        {
+            _vsyncAttached = true;
+            CompositionTarget.Rendering += OnCompositionRendering;
+        }
+    }
+
+    private void DetachVsync()
+    {
+        _framePending = false;
+        if (_vsyncAttached)
+        {
+            _vsyncAttached = false;
+            CompositionTarget.Rendering -= OnCompositionRendering;
+        }
+    }
+
+    private void OnCompositionRendering(object? sender, object e)
+    {
+        if (!_isOpen || !_framePending)
+        {
+            DetachVsync();
+            return;
+        }
+
+        _framePending = false;
+        PresentFrame();
+
+        // Immediately detach when idle -> 0% idle GPU
+        if (!_framePending)
+            DetachVsync();
+    }
+
+    private void EnsureLiveStrokeTarget(bool clearToTransparent)
+    {
+        if (_device == null || _surfaceW < 2f || _surfaceH < 2f)
+            return;
+
+        float dpi = 96f * _dpiScale;
+        if (_liveStrokeTarget == null
+            || MathF.Abs((float)_liveStrokeTarget.Size.Width - _surfaceW) > 0.5f
+            || MathF.Abs((float)_liveStrokeTarget.Size.Height - _surfaceH) > 0.5f
+            || MathF.Abs(_liveStrokeTarget.Dpi - dpi) > 0.5f)
+        {
+            _liveStrokeTarget?.Dispose();
+            _liveStrokeTarget = new CanvasRenderTarget(_device, _surfaceW, _surfaceH, dpi);
+            clearToTransparent = true;
+        }
+
+        if (clearToTransparent)
+        {
+            using CanvasDrawingSession lds = _liveStrokeTarget.CreateDrawingSession();
+            lds.Clear(Color.FromArgb(0, 0, 0, 0));
+            _liveTargetHasContent = false;
+        }
+    }
+
+    /// <summary>
+    /// O(1) incremental live pen segment append into <see cref="_liveStrokeTarget"/>:
+    /// draws ONLY newly filtered samples since <see cref="ActiveStrokeSession.LiveDrawnIndex"/>
+    /// at full opacity (composited at effective opacity in <see cref="PresentFrame"/>).
+    /// </summary>
+    private void AppendIncrementalPenSegments(ActiveStrokeSession d)
+    {
+        if (_device == null || d.Filter == null || !d.UseIncrementalPen)
+            return;
+
+        List<StrokePoint> pts = d.Filter.Points;
+        int n = pts.Count;
+        if (n <= d.LiveDrawnIndex)
+            return;
+
+        EnsureLiveStrokeTarget(clearToTransparent: d.LiveDrawnIndex == 0);
+        if (_liveStrokeTarget == null)
+            return;
+
+        float s = d.InkScaleAtStart;
+        Vector2 pan = d.PanAtStart;
+        Color opaqueColor = AppPalette.ResolveColor(d.ColorKey, _darkMode);
+
+        using var pb = new CanvasPathBuilder(_device);
+        pb.SetFilledRegionDetermination(CanvasFilledRegionDetermination.Winding);
+
+        int startIdx = d.LiveDrawnIndex;
+        if (startIdx == 0)
+        {
+            float r0 = MathF.Max(0.05f, GeometryBuilder.RadiusAt(pts[0].Pressure, d.Width, isHighlighter: false));
+            AddCircleFigure(pb, pts[0].X, pts[0].Y, r0);
+            startIdx = 1;
+        }
+
+        for (int i = startIdx; i < n; i++)
+        {
+            StrokePoint p0 = pts[i - 1];
+            StrokePoint p1 = pts[i];
+            float dx = p1.X - p0.X;
+            float dy = p1.Y - p0.Y;
+            float len = MathF.Sqrt(dx * dx + dy * dy);
+            if (len <= 0.01f)
+                continue;
+
+            float ux = dx / len;
+            float uy = dy / len;
+            float nx = -uy;
+            float ny = ux;
+            float r0 = MathF.Max(0.05f, GeometryBuilder.RadiusAt(p0.Pressure, d.Width, isHighlighter: false));
+            float r1 = MathF.Max(0.05f, GeometryBuilder.RadiusAt(p1.Pressure, d.Width, isHighlighter: false));
+
+            pb.BeginFigure(p0.X + nx * r0, p0.Y + ny * r0);
+            pb.AddLine(p0.X - nx * r0, p0.Y - ny * r0);
+            pb.AddLine(p1.X - nx * r1, p1.Y - ny * r1);
+            pb.AddLine(p1.X + nx * r1, p1.Y + ny * r1);
+            pb.EndFigure(CanvasFigureLoop.Closed);
+
+            if (d.HasPrevDir)
+            {
+                float dot = d.PrevDir.X * ux + d.PrevDir.Y * uy;
+                if (dot < Cos20)
+                {
+                    AddCircleFigure(pb, p0.X, p0.Y, r0);
+                }
+                else
+                {
+                    float qx = -d.PrevDir.Y;
+                    float qy = d.PrevDir.X;
+                    AddTriangleFigure(pb, p0.X, p0.Y, p0.X + qx * r0, p0.Y + qy * r0, p0.X + nx * r0, p0.Y + ny * r0);
+                    AddTriangleFigure(pb, p0.X, p0.Y, p0.X - qx * r0, p0.Y - qy * r0, p0.X - nx * r0, p0.Y - ny * r0);
+                }
+            }
+
+            AddCircleFigure(pb, p1.X, p1.Y, r1);
+            d.PrevDir = new Vector2(ux, uy);
+            d.HasPrevDir = true;
+        }
+
+        using CanvasGeometry segGeo = CanvasGeometry.CreatePath(pb);
+        using (CanvasDrawingSession lds = _liveStrokeTarget.CreateDrawingSession())
+        {
+            lds.Antialiasing = CanvasAntialiasing.Antialiased;
+            lds.Transform = Matrix3x2.CreateScale(s) * Matrix3x2.CreateTranslation(pan.X, pan.Y);
+            lds.FillGeometry(segGeo, opaqueColor);
+            lds.Transform = Matrix3x2.Identity;
+        }
+
+        d.LiveDrawnIndex = n;
+        _liveTargetHasContent = true;
+    }
+
+    private static void AddCircleFigure(CanvasPathBuilder pb, float cx, float cy, float r)
+    {
+        if (r < 0.05f) r = 0.05f;
+        pb.BeginFigure(cx + r, cy);
+        pb.AddArc(new Vector2(cx - r, cy), r, r, 0f, CanvasSweepDirection.Clockwise, CanvasArcSize.Small);
+        pb.AddArc(new Vector2(cx + r, cy), r, r, 0f, CanvasSweepDirection.Clockwise, CanvasArcSize.Small);
+        pb.EndFigure(CanvasFigureLoop.Closed);
+    }
+
+    private static void AddTriangleFigure(CanvasPathBuilder pb, float cx, float cy, float ax, float ay, float bx, float by)
+    {
+        float cross = (ax - cx) * (by - cy) - (ay - cy) * (bx - cx);
+        if (MathF.Abs(cross) < 1e-6f) return;
+        if (cross < 0f)
+        {
+            (ax, bx) = (bx, ax);
+            (ay, by) = (by, ay);
+        }
+        pb.BeginFigure(cx, cy);
+        pb.AddLine(ax, ay);
+        pb.AddLine(bx, by);
+        pb.EndFigure(CanvasFigureLoop.Closed);
+    }
+
     private void PresentFrame()
     {
         if (!_isOpen || _swapChain == null || _device == null || _surfaceW < 2f || _surfaceH < 2f)
@@ -1850,41 +2468,71 @@ public sealed partial class NoteCardOverlay : UserControl
                 ActiveStrokeSession? d = _activeDraw;
                 if (d != null && !d.IsErase && d.Filter != null)
                 {
-                    float s = d.InkScaleAtStart;
-                    Vector2 pan = d.PanAtStart;
-                    ds.Transform = Matrix3x2.CreateScale(s) * Matrix3x2.CreateTranslation(pan.X, pan.Y);
-
-                    List<StrokePoint> pts = d.IsStraight ? d.Filter.MakeStraightPoints() : d.Filter.Points;
-                    if (d.IsTape)
+                    if (d.UseIncrementalPen && _liveStrokeTarget != null && _liveTargetHasContent)
                     {
-                        if (!IsTinyTapeTap(d, pts))
-                        {
-                            _tapeEngine.DrawLiveTape(
-                                ds,
-                                _device,
-                                pts,
-                                d.Width,
-                                d.ColorKey,
-                                d.TapePattern,
-                                devScale: _dpiScale * s,
-                                dark: _darkMode,
-                                dpiScale: _dpiScale);
-                        }
+                        // O(1) GPU blit of incremental pen render target at effective opacity
+                        float alpha = d.CustomOpacity is > 0f and < 1f ? d.CustomOpacity.Value : 1f;
+                        ds.DrawImage(
+                            _liveStrokeTarget,
+                            new Rect(0, 0, _surfaceW, _surfaceH),
+                            _liveStrokeTarget.Bounds,
+                            alpha,
+                            CanvasImageInterpolation.NearestNeighbor);
                     }
                     else
                     {
-                        GeometryBuilder.DrawLivePoints(
-                            ds,
-                            _device,
-                            pts,
-                            d.ColorKey,
-                            d.Width,
-                            d.CustomOpacity,
-                            d.IsHighlighter,
-                            _darkMode);
-                    }
+                        float s = d.InkScaleAtStart;
+                        Vector2 pan = d.PanAtStart;
+                        ds.Transform = Matrix3x2.CreateScale(s) * Matrix3x2.CreateTranslation(pan.X, pan.Y);
 
-                    ds.Transform = Matrix3x2.Identity;
+                        List<StrokePoint> pts = d.IsStraight ? d.Filter.MakeStraightPoints() : d.Filter.Points;
+                        if (d.IsTape)
+                        {
+                            if (!IsTinyTapeTap(d, pts))
+                            {
+                                _tapeEngine.DrawLiveTape(
+                                    ds,
+                                    _device,
+                                    pts,
+                                    d.Width,
+                                    d.ColorKey,
+                                    d.TapePattern,
+                                    devScale: _dpiScale * s,
+                                    dark: _darkMode,
+                                    dpiScale: _dpiScale);
+                            }
+                        }
+                        else if (d.IsHighlighter)
+                        {
+                            float baseHl = AppPalette.HighlighterAlpha(_darkMode);
+                            float alpha = d.CustomOpacity.HasValue
+                                ? MathF.Min(1f, d.CustomOpacity.Value * baseHl / AppPalette.HighlighterAlphaLight)
+                                : baseHl;
+                            using CanvasGeometry? hlGeo = GeometryBuilder.BuildHighlighterGeometry(_device, pts, d.Width);
+                            if (hlGeo != null)
+                            {
+                                using var hlStyle = GeometryBuilder.CreateHighlighterStrokeStyle();
+                                using (ds.CreateLayer(alpha))
+                                {
+                                    ds.DrawGeometry(hlGeo, AppPalette.ResolveColor(d.ColorKey, _darkMode), d.Width, hlStyle);
+                                }
+                            }
+                        }
+                        else
+                        {
+                            GeometryBuilder.DrawLivePoints(
+                                ds,
+                                _device,
+                                pts,
+                                d.ColorKey,
+                                d.Width,
+                                d.CustomOpacity,
+                                isHighlighter: false,
+                                _darkMode);
+                        }
+
+                        ds.Transform = Matrix3x2.Identity;
+                    }
                 }
             }
 
@@ -1912,8 +2560,14 @@ public sealed partial class NoteCardOverlay : UserControl
 
     private void DisposeGpuResources()
     {
+        DetachVsync();
+
         _sceneCache?.Dispose();
         _sceneCache = null;
+
+        _liveStrokeTarget?.Dispose();
+        _liveStrokeTarget = null;
+        _liveTargetHasContent = false;
 
         if (_swapChain != null)
         {
@@ -1935,6 +2589,7 @@ public sealed partial class NoteCardOverlay : UserControl
     private void NoteCardOverlay_Unloaded(object sender, RoutedEventArgs e)
     {
         _holdTimer?.Stop();
+        CancelAllAnimations();
         DisposeGpuResources();
     }
 
@@ -2002,7 +2657,7 @@ public sealed partial class NoteCardOverlay : UserControl
         ClampInkView();
 
         _sceneCacheDirty = true;
-        PresentFrame();
+        RequestVsyncPresent();
     }
 
     private void BtnNcZoom_Click(object sender, RoutedEventArgs e)
@@ -2010,7 +2665,7 @@ public sealed partial class NoteCardOverlay : UserControl
         if (_updatingUi || !_isOpen || _cardPalmTouch) return;
         ResetInkView();
         _sceneCacheDirty = true;
-        PresentFrame();
+        RequestVsyncPresent();
     }
 
     private void InkSwapChainPanel_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
@@ -2037,7 +2692,7 @@ public sealed partial class NoteCardOverlay : UserControl
                 _ncPanY += delta;
             ClampInkView();
             _sceneCacheDirty = true;
-            PresentFrame();
+            RequestVsyncPresent();
         }
     }
 
@@ -2101,6 +2756,7 @@ public sealed partial class NoteCardOverlay : UserControl
                 {
                     _holdTimer?.Stop();
                     _activeDraw = null;
+                    _liveTargetHasContent = false;
                     _sceneCacheDirty = true;
                 }
 
@@ -2112,7 +2768,7 @@ public sealed partial class NoteCardOverlay : UserControl
                     InitialZoom = _ncZoom,
                     AnchorInk = new Vector2((mid.X - _ncPanX) / s, (mid.Y - _ncPanY) / s)
                 };
-                PresentFrame();
+                RequestVsyncPresent();
                 e.Handled = true;
                 return;
             }
@@ -2212,6 +2868,9 @@ public sealed partial class NoteCardOverlay : UserControl
         if ((effectiveTool == NoteCardToolKind.Highlighter || effectiveTool == NoteCardToolKind.Tape) && !alwaysStraight)
             ArmHoldTimer();
 
+        if (_activeDraw.UseIncrementalPen)
+            AppendIncrementalPenSegments(_activeDraw);
+
         UpdateInkHintVisibility();
         PresentFrame();
     }
@@ -2242,7 +2901,7 @@ public sealed partial class NoteCardOverlay : UserControl
                 _ncPanY = mid.Y - _pinch.AnchorInk.Y * s;
                 ClampInkView();
                 _sceneCacheDirty = true;
-                PresentFrame();
+                RequestVsyncPresent();
                 return;
             }
         }
@@ -2286,7 +2945,11 @@ public sealed partial class NoteCardOverlay : UserControl
         }
 
         if (!d.IsErase)
+        {
+            if (d.UseIncrementalPen)
+                AppendIncrementalPenSegments(d);
             PresentFrame();
+        }
     }
 
     private void InkSwapChainPanel_PointerReleased(object sender, PointerRoutedEventArgs e)
@@ -2314,6 +2977,7 @@ public sealed partial class NoteCardOverlay : UserControl
             return;
 
         _activeDraw = null;
+        _liveTargetHasContent = false;
         _holdTimer?.Stop();
         InkSwapChainPanel.ReleasePointerCapture(e.Pointer);
 
@@ -2439,7 +3103,7 @@ public sealed partial class NoteCardOverlay : UserControl
         _workingNote.InkStrokes.RemoveAll(st => toRemove.Contains(st));
         _sceneCacheDirty = true;
         UpdateInkHintVisibility();
-        PresentFrame();
+        RequestVsyncPresent();
     }
 
     private static bool HitNoteStroke(NoteInkStroke stroke, Vector2 pt, float radius)
@@ -2480,8 +3144,8 @@ public sealed partial class NoteCardOverlay : UserControl
         HoverDot.Width = d;
         HoverDot.Height = d;
         HoverDot.Fill = new SolidColorBrush(col);
-        Canvas.SetLeft(HoverDot, pt.Position.X - d * 0.5);
-        Canvas.SetTop(HoverDot, pt.Position.Y - d * 0.5);
+        HoverDotTransform.X = pt.Position.X - d * 0.5;
+        HoverDotTransform.Y = pt.Position.Y - d * 0.5;
         HoverDot.Visibility = Visibility.Visible;
     }
 
@@ -2567,6 +3231,25 @@ public sealed partial class NoteCardOverlay : UserControl
         BtnNcDel.Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
         BtnNcDel.BorderBrush = borderBrush;
         BtnNcDel.Foreground = dangerBrush;
+    }
+
+    private void AttachButtonHoverEffects()
+    {
+        Button[] rowBtns = [BtnNcPaste, BtnNcFile, BtnNcClear, BtnNcDel];
+        foreach (Button b in rowBtns)
+        {
+            Button captured = b;
+            captured.PointerEntered += (_, _) => captured.Background = new SolidColorBrush(HoverColor(_darkMode));
+            captured.PointerExited += (_, _) => captured.Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
+        }
+
+        Button[] surfaceBtns = [BtnNcTools, BtnNcGrow, BtnNcZoom];
+        foreach (Button b in surfaceBtns)
+        {
+            Button captured = b;
+            captured.PointerEntered += (_, _) => captured.Background = new SolidColorBrush(HoverColor(_darkMode));
+            captured.PointerExited += (_, _) => captured.Background = new SolidColorBrush(PanelColor(_darkMode));
+        }
     }
 
     private string GetActiveToolColorKey(NoteCardToolKind tool)
@@ -2728,5 +3411,6 @@ public sealed partial class NoteCardOverlay : UserControl
     private static Color BorderColor(bool dark) => dark ? Color.FromArgb(255, 0x36, 0x38, 0x3C) : Color.FromArgb(255, 0xE0, 0xE0, 0xDC);
     private static Color AccentColor(bool dark) => dark ? Color.FromArgb(255, 0x6B, 0x97, 0xFF) : Color.FromArgb(255, 0x2F, 0x6F, 0xED);
     private static Color AccentSoftColor(bool dark) => dark ? Color.FromArgb(255, 0x2A, 0x35, 0x50) : Color.FromArgb(255, 0xE6, 0xEE, 0xFE);
+    private static Color HoverColor(bool dark) => dark ? Color.FromArgb(255, 0x2F, 0x31, 0x35) : Color.FromArgb(255, 0xEC, 0xEC, 0xEA);
     private static Color DangerColor(bool dark) => dark ? Color.FromArgb(255, 0xFF, 0x6B, 0x5E) : Color.FromArgb(255, 0xD9, 0x30, 0x25);
 }

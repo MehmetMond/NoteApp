@@ -214,8 +214,9 @@
 
 ## Automated Verification Log (`csharp/NotizenWinUI.Tests/`)
 
-- **Test Project:** `csharp/NotizenWinUI.Tests/NotizenWinUI.Tests.csproj` — **23/23 PASSED** (`0 warnings`, `0 errors`, `1636 ms`)
-- **`win-x64` Self-Contained Publish:** `csharp/NotizenWinUI/bin/x64/Release/net8.0-windows10.0.19041.0/win-x64/publish/` — **PASSED (0 warnings, 0 errors)**
-  - 3-second startup smoke check (`LOCALAPPDATA` isolated): `HasExited=False`, `MainWindowHandle=197882`, `MainWindowTitle='Notizen'`, `CrashLogExists=False`, `ClosedCleanly=True`, `FinalExitCode=0`.
-- **`win-arm64` Self-Contained Publish:** `csharp/NotizenWinUI/bin/ARM64/Release/net8.0-windows10.0.19041.0/win-arm64/publish/` — **PASSED (0 warnings, 0 errors)**
+- **Test Project:** `csharp/NotizenWinUI.Tests/NotizenWinUI.Tests.csproj` — **26/26 PASSED** (`0 warnings`, `0 errors`):
+  - Includes 120Hz smoothness & perf suite: 500-pt incremental live pen stroke (`~0.36 ms/step < 2.0 ms`), 500-stroke pinch-zoom (`maxNewTiles=0`, `< 2.0 ms/frame`, 0 black pixels), and 125%/150%/200% fractional-DPI magenta seam sentinel (0 seam pixels, 0 black pixels).
+- **`win-x64` Self-Contained Publish (v1.1):** `csharp/NotizenWinUI/bin/x64/Release/net8.0-windows10.0.19041.0/win-x64/publish/` — **PASSED (0 warnings, 0 errors)**
+  - 3-second startup smoke check (`LOCALAPPDATA` isolated): `HasExited=False`, `MainWindowHandle != 0`, `MainWindowTitle='Notizen'`, `CrashLogExists=False`, `ClosedCleanly=True`, `FinalExitCode=0`.
+- **`win-arm64` Self-Contained Publish (v1.1):** `csharp/NotizenWinUI/bin/ARM64/Release/net8.0-windows10.0.19041.0/win-arm64/publish/` — **PASSED (0 warnings, 0 errors)**
   - PE headers verified (`ARM64` / `0xAA64`) for `NotizenWinUI.exe`, `Microsoft.Graphics.Canvas.dll`, `Microsoft.ui.xaml.dll`, `Microsoft.WindowsAppRuntime.dll`.

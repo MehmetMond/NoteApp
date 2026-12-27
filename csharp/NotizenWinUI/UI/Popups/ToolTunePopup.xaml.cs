@@ -1,3 +1,4 @@
+using System.Numerics;
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.UI.Xaml;
 using Microsoft.UI.Xaml;
@@ -193,6 +194,7 @@ public sealed partial class ToolTunePopup : UserControl
             };
 
             ToolTipService.SetToolTip(btn, desc.DisplayName);
+            PopupThemeHelper.AttachHoverLift(btn, swatchCanvas, -1.5f);
             btn.Click += (_, _) => OnTapePatternClicked(desc);
 
             Grid.SetColumn(btn, i);
@@ -211,7 +213,16 @@ public sealed partial class ToolTunePopup : UserControl
 
         if (CustomTapeSwatchRenderer != null)
         {
+            args.DrawingSession.Clear(Color.FromArgb(0, 0, 0, 0));
+            Matrix3x2 saved = args.DrawingSession.Transform;
+            if (MathF.Abs(tilt) > 0.01f)
+            {
+                args.DrawingSession.Transform = Matrix3x2.CreateRotation(
+                    tilt * MathF.PI / 180f,
+                    new Vector2(w * 0.5f, h * 0.5f)) * saved;
+            }
             CustomTapeSwatchRenderer(args.DrawingSession, sender, pat, baseColor, w, h, selected, _darkMode);
+            args.DrawingSession.Transform = saved;
         }
         else
         {
@@ -289,7 +300,13 @@ public sealed partial class ToolTunePopup : UserControl
         if (_suppressEvents) return;
         float val = Math.Clamp((float)e.NewValue / 100f, 0f, 1f);
         _smoothPresets[_smoothIndex] = val;
-        UpdateLabelsAndButtons();
+        string label = AppPalette.FormatSmoothGerman(val);
+        TxtSmoothVal.Text = label;
+        if (_smoothIndex >= 0 && _smoothIndex < _smoothButtons.Count)
+        {
+            _smoothButtons[_smoothIndex].Content = label;
+            ToolTipService.SetToolTip(_smoothButtons[_smoothIndex], "Glättung " + label);
+        }
         PreviewCanvas.Invalidate();
         SmoothValueChanged?.Invoke(_smoothIndex, val);
     }

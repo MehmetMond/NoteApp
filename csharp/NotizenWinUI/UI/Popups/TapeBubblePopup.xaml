@@ -57,7 +57,7 @@
                                     Width="20" Height="20"
                                     CornerRadius="10"
                                     Background="#FFFFFF"
-                                    HorizontalAlignment="Right"/>
+                                    HorizontalAlignment="Left"/>
                         </Border>
                     </Grid>
                 </Button>
@@ -76,6 +76,8 @@
                         BorderThickness="0"
                         Background="Transparent"
                         ToolTipService.ToolTip="Dieses Tape entfernen (mit dem, was darauf steht)"
+                        PointerEntered="BtnDelete_PointerEntered"
+                        PointerExited="BtnDelete_PointerExited"
                         Click="BtnDelete_Click">
                     <Viewbox Width="19" Height="19">
                         <Canvas Width="24" Height="24">

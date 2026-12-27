@@ -410,27 +410,36 @@ public sealed class ImageStore : IDisposable
                         return;
                     }
 
-                    using CanvasBitmap fullBmp = await DecodeBytesAsync(device, fullBytes).ConfigureAwait(false);
-                    int pw = (int)fullBmp.SizeInPixels.Width;
-                    int ph = (int)fullBmp.SizeInPixels.Height;
-                    if (rec.PixelWidth <= 0) rec.PixelWidth = pw;
-                    if (rec.PixelHeight <= 0) rec.PixelHeight = ph;
+                    CanvasBitmap? fullBmp = await DecodeBytesAsync(device, fullBytes).ConfigureAwait(false);
+                    try
+                    {
+                        int pw = (int)fullBmp.SizeInPixels.Width;
+                        int ph = (int)fullBmp.SizeInPixels.Height;
+                        if (rec.PixelWidth <= 0) rec.PixelWidth = pw;
+                        if (rec.PixelHeight <= 0) rec.PixelHeight = ph;
 
-                    if (pw <= ImageRecord.LowResMaxWidth)
-                    {
-                        decodedLow = await DecodeBytesAsync(device, fullBytes).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        int tw = ImageRecord.LowResMaxWidth;
-                        int th = Math.Max(1, (int)MathF.Round(ph * ((float)tw / pw)));
-                        var rt = new CanvasRenderTarget(device, tw, th, 96f);
-                        using (var ds = rt.CreateDrawingSession())
+                        if (pw <= ImageRecord.LowResMaxWidth)
                         {
-                            ds.Clear(Color.FromArgb(0, 0, 0, 0));
-                            ds.DrawImage(fullBmp, new Rect(0, 0, tw, th), fullBmp.Bounds, 1.0f, CanvasImageInterpolation.HighQualityCubic);
+                            // Reuse decoded bitmap directly without decoding fullBytes twice
+                            decodedLow = fullBmp;
+                            fullBmp = null;
                         }
-                        decodedLow = rt;
+                        else
+                        {
+                            int tw = ImageRecord.LowResMaxWidth;
+                            int th = Math.Max(1, (int)MathF.Round(ph * ((float)tw / pw)));
+                            var rt = new CanvasRenderTarget(device, tw, th, 96f);
+                            using (var ds = rt.CreateDrawingSession())
+                            {
+                                ds.Clear(Color.FromArgb(0, 0, 0, 0));
+                                ds.DrawImage(fullBmp, new Rect(0, 0, tw, th), fullBmp.Bounds, 1.0f, CanvasImageInterpolation.HighQualityCubic);
+                            }
+                            decodedLow = rt;
+                        }
+                    }
+                    finally
+                    {
+                        fullBmp?.Dispose();
                     }
                 }
 

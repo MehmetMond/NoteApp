@@ -16,10 +16,38 @@ namespace NotizenWinUI.Engine;
 /// </summary>
 public sealed class BackgroundRenderer : IDisposable
 {
-    private const int MaxCachedPatterns = 32;
+    private const int MaxCachedPatterns = 24;
+    private const int MaxCachedCornellLabelSets = 8;
     private const float SheetShadowMarginDip = 40f;
     private const float FieldPatternPadDip = 3f;
     private const float MinCornellLabelSizeDip = 4.5f;
+
+    // 6-layer feathered Gaussian-like drop shadow matching app.js (shadowBlur=16, shadowOffsetY=3, alpha=0.55 dark / 0.16 light)
+    private static readonly (float Spread, float OffsetY, float Radius, float DarkAlpha, float LightAlpha)[] SheetShadowLayers =
+    [
+        (13.0f, 5.5f, 13.0f, 0.045f, 0.014f),
+        (9.5f,  4.5f, 10.0f, 0.065f, 0.020f),
+        (6.5f,  3.5f,  7.0f, 0.095f, 0.028f),
+        (4.0f,  2.8f,  4.5f, 0.130f, 0.036f),
+        (2.0f,  2.2f,  2.5f, 0.165f, 0.045f),
+        (0.6f,  1.4f,  1.2f, 0.190f, 0.048f)
+    ];
+
+    private sealed class CornellLabelSet : IDisposable
+    {
+        public required CanvasTextLayout Thema { get; init; }
+        public required CanvasTextLayout Cue { get; init; }
+        public required CanvasTextLayout Notes { get; init; }
+        public required CanvasTextLayout Summary { get; init; }
+
+        public void Dispose()
+        {
+            Thema.Dispose();
+            Cue.Dispose();
+            Notes.Dispose();
+            Summary.Dispose();
+        }
+    }
 
     private readonly record struct PatternKey(
         BgPattern Pattern,
@@ -50,6 +78,7 @@ public sealed class BackgroundRenderer : IDisposable
     }
 
     private readonly Dictionary<PatternKey, PatternEntry> _patternCache = new();
+    private readonly Dictionary<int, CornellLabelSet> _cornellLabelCache = new();
     private CanvasDevice? _cachedDevice;
     private long _tick;
     private bool _disposed;
@@ -219,13 +248,20 @@ public sealed class BackgroundRenderer : IDisposable
 
         if (drawShadowAndBorder)
         {
-            Color shadowOuter = Color.FromArgb(darkMode ? (byte)32 : (byte)11, 0, 0, 0);
-            Color shadowMid = Color.FromArgb(darkMode ? (byte)54 : (byte)18, 0, 0, 0);
-            Color shadowInner = Color.FromArgb(darkMode ? (byte)80 : (byte)28, 0, 0, 0);
-
-            ds.FillRoundedRectangle(sx - 4f, sy + 1f, sw + 8f, sh + 9f, 5f, 5f, shadowOuter);
-            ds.FillRoundedRectangle(sx - 2f, sy + 2f, sw + 4f, sh + 5.5f, 3f, 3f, shadowMid);
-            ds.FillRectangle(sx - 0.5f, sy + 2f, sw + 1f, sh + 3f, shadowInner);
+            for (int i = 0; i < SheetShadowLayers.Length; i++)
+            {
+                var layer = SheetShadowLayers[i];
+                byte a = (byte)Math.Clamp((int)MathF.Round((darkMode ? layer.DarkAlpha : layer.LightAlpha) * 255f), 1, 255);
+                float sp = layer.Spread;
+                ds.FillRoundedRectangle(
+                    sx - sp,
+                    sy - sp * 0.45f + layer.OffsetY,
+                    sw + sp * 2f,
+                    sh + sp * 1.45f,
+                    layer.Radius,
+                    layer.Radius,
+                    Color.FromArgb(a, 0, 0, 0));
+            }
         }
 
         var sheetRect = new Rect(sx, sy, sw, sh);
@@ -279,13 +315,15 @@ public sealed class BackgroundRenderer : IDisposable
         // 3. Cornell hairlines & subtle uppercase labels over the pattern
         if (cornell.HasValue)
         {
-            DrawCornellLinesAndLabels(ds, creator, cornell.Value, darkMode, zoom, offsetX, offsetY);
+            DrawCornellLinesAndLabels(ds, creator, cornell.Value, darkMode, zoom, offsetX, offsetY, targetHeightDip);
         }
 
-        // 4. Crisp 1 DIP border around the sheet
+        // 4. Refined 1 DIP rim border (whisper-soft in light mode, subtle rim in dark mode)
         if (drawShadowAndBorder)
         {
-            Color borderColor = AppPalette.SheetBorderColor(darkMode);
+            Color borderColor = darkMode
+                ? Color.FromArgb(24, 255, 255, 255)
+                : Color.FromArgb(16, 0, 0, 0);
             if (sw > 1f && sh > 1f)
             {
                 ds.DrawRectangle(sx + 0.5f, sy + 0.5f, sw - 1f, sh - 1f, borderColor, 1f);
@@ -324,14 +362,15 @@ public sealed class BackgroundRenderer : IDisposable
         }
     }
 
-    private static void DrawCornellLinesAndLabels(
+    private void DrawCornellLinesAndLabels(
         CanvasDrawingSession ds,
         ICanvasResourceCreator creator,
         CornellLayout c,
         bool darkMode,
         float zoom,
         float offsetX,
-        float offsetY)
+        float offsetY,
+        float targetHeightDip)
     {
         float dpiScale = ds.Dpi > 0f ? ds.Dpi / 96f : 1f;
         float lw = MathF.Max(1f / dpiScale, 1f);
@@ -354,37 +393,73 @@ public sealed class BackgroundRenderer : IDisposable
 
         Color labelColor = AppPalette.CornellLabelColor(darkMode);
         float pad = 7f * zoom;
-        float charSpacing = 1.3f * zoom;
         float fieldLeft = offsetX + c.Field.Left * zoom;
         float fieldTop = offsetY + c.Field.Top * zoom;
+        float labelH = fontSize * 1.8f;
 
+        CornellLabelSet labels = GetOrCreateCornellLabels(creator.Device, fontSize, 1.3f * zoom);
+
+        float yThema = fieldTop + pad * 0.6f;
+        if (yThema + labelH >= 0f && yThema <= targetHeightDip)
+            ds.DrawTextLayout(labels.Thema, fieldLeft + pad, yThema, labelColor);
+
+        float yCueNotes = headY + pad;
+        if (yCueNotes + labelH >= 0f && yCueNotes <= targetHeightDip)
+        {
+            ds.DrawTextLayout(labels.Cue, fieldLeft + pad, yCueNotes, labelColor);
+            ds.DrawTextLayout(labels.Notes, cueX + pad, yCueNotes, labelColor);
+        }
+
+        float ySummary = sumY + pad;
+        if (ySummary + labelH >= 0f && ySummary <= targetHeightDip)
+            ds.DrawTextLayout(labels.Summary, fieldLeft + pad, ySummary, labelColor);
+    }
+
+    private CornellLabelSet GetOrCreateCornellLabels(CanvasDevice device, float fontSize, float trailingSpacing)
+    {
+        if (_cachedDevice != null && !ReferenceEquals(_cachedDevice, device))
+        {
+            InvalidatePatterns();
+        }
+        _cachedDevice = device;
+
+        // Quantize to 0.25 DIP so zoom levels reuse cached DirectWrite layouts across all tiles
+        int sizeKey = Math.Max(1, (int)MathF.Round(fontSize * 4f));
+        if (_cornellLabelCache.TryGetValue(sizeKey, out CornellLabelSet? existing))
+            return existing;
+
+        if (_cornellLabelCache.Count >= MaxCachedCornellLabelSets)
+        {
+            foreach (var entry in _cornellLabelCache.Values)
+                entry.Dispose();
+            _cornellLabelCache.Clear();
+        }
+
+        float quantizedSize = sizeKey / 4f;
         using var format = new CanvasTextFormat
         {
             FontFamily = "Segoe UI",
-            FontSize = fontSize,
+            FontSize = quantizedSize,
             FontWeight = new FontWeight { Weight = 600 },
             WordWrapping = CanvasWordWrapping.NoWrap
         };
 
-        DrawCornellLabel(ds, creator, "THEMA", fieldLeft + pad, fieldTop + pad * 0.6f, charSpacing, format, labelColor);
-        DrawCornellLabel(ds, creator, "STICHWORTE & FRAGEN", fieldLeft + pad, headY + pad, charSpacing, format, labelColor);
-        DrawCornellLabel(ds, creator, "NOTIZEN", cueX + pad, headY + pad, charSpacing, format, labelColor);
-        DrawCornellLabel(ds, creator, "ZUSAMMENFASSUNG", fieldLeft + pad, sumY + pad, charSpacing, format, labelColor);
-    }
+        static CanvasTextLayout MakeLayout(CanvasDevice dev, string text, CanvasTextFormat fmt, float spacing)
+        {
+            var layout = new CanvasTextLayout(dev, text, fmt, 4096f, 256f);
+            layout.SetCharacterSpacing(0, text.Length, 0f, spacing, 0f);
+            return layout;
+        }
 
-    private static void DrawCornellLabel(
-        CanvasDrawingSession ds,
-        ICanvasResourceCreator creator,
-        string text,
-        float x,
-        float y,
-        float trailingSpacing,
-        CanvasTextFormat format,
-        Color color)
-    {
-        using var layout = new CanvasTextLayout(creator, text, format, 4096f, 256f);
-        layout.SetCharacterSpacing(0, text.Length, 0f, trailingSpacing, 0f);
-        ds.DrawTextLayout(layout, x, y, color);
+        var created = new CornellLabelSet
+        {
+            Thema = MakeLayout(device, "THEMA", format, trailingSpacing),
+            Cue = MakeLayout(device, "STICHWORTE & FRAGEN", format, trailingSpacing),
+            Notes = MakeLayout(device, "NOTIZEN", format, trailingSpacing),
+            Summary = MakeLayout(device, "ZUSAMMENFASSUNG", format, trailingSpacing)
+        };
+        _cornellLabelCache[sizeKey] = created;
+        return created;
     }
 
     /// <summary>
@@ -545,6 +620,12 @@ public sealed class BackgroundRenderer : IDisposable
             entry.Dispose();
         }
         _patternCache.Clear();
+
+        foreach (var labels in _cornellLabelCache.Values)
+        {
+            labels.Dispose();
+        }
+        _cornellLabelCache.Clear();
     }
 
     public void Dispose()

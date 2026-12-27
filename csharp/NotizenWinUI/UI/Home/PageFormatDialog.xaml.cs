@@ -230,22 +230,37 @@ public sealed partial class PageFormatDialog : ContentDialog
     private void StyleFormatCard(Button card, TextBlock titleBlock, bool selected)
     {
         UiColor bg = selected ? HomeThemePalette.AccentSoft(_darkMode) : HomeThemePalette.Bg(_darkMode);
+        UiColor hoverBg = selected ? HomeThemePalette.AccentSoft(_darkMode) : HomeThemePalette.Hover(_darkMode);
         UiColor border = selected ? HomeThemePalette.Accent(_darkMode) : HomeThemePalette.Border(_darkMode);
         UiColor fg = selected ? HomeThemePalette.Accent(_darkMode) : HomeThemePalette.Text(_darkMode);
 
         card.Background = HomeThemePalette.Brush(bg);
         card.BorderBrush = HomeThemePalette.Brush(border);
         card.BorderThickness = new Thickness(selected ? 2 : 1);
+        card.Resources["ButtonBackground"] = HomeThemePalette.Brush(bg);
+        card.Resources["ButtonBackgroundPointerOver"] = HomeThemePalette.Brush(hoverBg);
+        card.Resources["ButtonBackgroundPressed"] = HomeThemePalette.Brush(hoverBg);
+        card.Resources["ButtonBorderBrush"] = HomeThemePalette.Brush(border);
+        card.Resources["ButtonBorderBrushPointerOver"] = HomeThemePalette.Brush(border);
+        card.Resources["ButtonBorderBrushPressed"] = HomeThemePalette.Brush(border);
         titleBlock.Foreground = HomeThemePalette.Brush(fg);
     }
 
     private void StyleOrientationButton(Button btn, Border iconRect, bool selected)
     {
-        UiColor bg = selected ? HomeThemePalette.Panel(_darkMode) : UiColor.FromArgb(0, 0, 0, 0);
+        UiColor clear = UiColor.FromArgb(0, 0, 0, 0);
+        UiColor bg = selected ? HomeThemePalette.Panel(_darkMode) : clear;
+        UiColor hoverBg = selected ? HomeThemePalette.Panel(_darkMode) : HomeThemePalette.Hover(_darkMode);
         UiColor fg = selected ? HomeThemePalette.Text(_darkMode) : HomeThemePalette.Muted(_darkMode);
 
         btn.Background = HomeThemePalette.Brush(bg);
         btn.Foreground = HomeThemePalette.Brush(fg);
+        btn.Resources["ButtonBackground"] = HomeThemePalette.Brush(bg);
+        btn.Resources["ButtonBackgroundPointerOver"] = HomeThemePalette.Brush(hoverBg);
+        btn.Resources["ButtonBackgroundPressed"] = HomeThemePalette.Brush(hoverBg);
+        btn.Resources["ButtonForeground"] = HomeThemePalette.Brush(fg);
+        btn.Resources["ButtonForegroundPointerOver"] = HomeThemePalette.Brush(fg);
+        btn.Resources["ButtonForegroundPressed"] = HomeThemePalette.Brush(fg);
         iconRect.BorderBrush = HomeThemePalette.Brush(fg);
     }
 
@@ -254,6 +269,17 @@ public sealed partial class PageFormatDialog : ContentDialog
         RequestedTheme = _darkMode ? ElementTheme.Dark : ElementTheme.Light;
         Background = HomeThemePalette.Brush(HomeThemePalette.Panel(_darkMode));
         BorderBrush = HomeThemePalette.Brush(HomeThemePalette.Border(_darkMode));
+
+        UiColor accent = HomeThemePalette.Accent(_darkMode);
+        UiColor accentHover = HomeThemePalette.Mix(accent, UiColor.FromArgb(255, 255, 255, 255), 0.90);
+        UiColor accentPressed = HomeThemePalette.Mix(accent, UiColor.FromArgb(255, 0, 0, 0), 0.88);
+        UiColor white = UiColor.FromArgb(255, 255, 255, 255);
+        Resources["AccentButtonBackground"] = HomeThemePalette.Brush(accent);
+        Resources["AccentButtonBackgroundPointerOver"] = HomeThemePalette.Brush(accentHover);
+        Resources["AccentButtonBackgroundPressed"] = HomeThemePalette.Brush(accentPressed);
+        Resources["AccentButtonForeground"] = HomeThemePalette.Brush(white);
+        Resources["AccentButtonForegroundPointerOver"] = HomeThemePalette.Brush(white);
+        Resources["AccentButtonForegroundPressed"] = HomeThemePalette.Brush(white);
 
         var mutedBrush = HomeThemePalette.Brush(HomeThemePalette.Muted(_darkMode));
         var paperBrush = HomeThemePalette.Brush(HomeThemePalette.Paper(_darkMode));
@@ -298,7 +324,7 @@ public sealed partial class PageFormatDialog : ContentDialog
         A3SheetBorder.BorderBrush = borderBrush;
         A3DotsPath.Fill = dotBrush;
         A3LandscapePdfHalf.Background = HomeThemePalette.Brush(
-            HomeThemePalette.WithAlpha(HomeThemePalette.Accent(_darkMode), 42));
+            HomeThemePalette.WithAlpha(accent, 42));
 
         CornellSheetBorder.Background = paperBrush;
         CornellSheetBorder.BorderBrush = borderBrush;

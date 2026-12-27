@@ -1,17 +1,34 @@
+using System.Numerics;
+using Microsoft.UI.Composition;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 using NotizenWinUI.Models;
 using Windows.UI;
+using Windows.UI.ViewManagement;
 
 namespace NotizenWinUI.UI.Popups;
 
 /// <summary>
-/// Shared NoteApp v1.6.4 theme tokens and HSV color conversion helpers for all editor popups.
+/// Shared NoteApp v1.6.4 theme tokens, HSV color conversion helpers, card elevation,
+/// and 120Hz WinUI Composition micro-animations (respecting Windows <see cref="UISettings.AnimationsEnabled"/>).
 /// Matches <c>:root</c> and <c>html.dark</c> CSS variables in <c>app.src.html</c>.
 /// </summary>
 internal static class PopupThemeHelper
 {
+    private static readonly UISettings s_uiSettings = new();
+
+    public static bool AnimationsEnabled
+    {
+        get
+        {
+            try { return s_uiSettings.AnimationsEnabled; }
+            catch { return true; }
+        }
+    }
+
     public static Color PanelColor(bool dark)
         => dark ? Color.FromArgb(255, 0x23, 0x24, 0x27) : Color.FromArgb(255, 0xFF, 0xFF, 0xFF);
 
@@ -51,6 +68,12 @@ internal static class PopupThemeHelper
         card.RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light;
         card.Background = Brush(PanelColor(dark));
         card.BorderBrush = Brush(BorderColor(dark));
+
+        if (card.Shadow == null)
+        {
+            card.Shadow = new ThemeShadow();
+            card.Translation = new Vector3(0f, 0f, 16f);
+        }
     }
 
     public static void StyleChipButton(Button btn, bool active, bool dark)
@@ -69,6 +92,188 @@ internal static class PopupThemeHelper
         btn.Background = Brush(active ? AccentSoftColor(dark) : Color.FromArgb(0, 0, 0, 0));
         btn.BorderThickness = new Thickness(0);
         btn.Foreground = Brush(active ? AccentColor(dark) : TextColor(dark));
+    }
+
+    // =========================================================================
+    // 120Hz WinUI Composition Micro-Animations (NoteApp v1.5.9+ parity)
+    // =========================================================================
+
+    /// <summary>
+    /// Plays NoteApp v1.5.9's signature staggered pop-in for color swatch grids
+    /// (<c>scale(0.3) + opacity 0 -&gt; scale(1.0) + opacity 1</c>, 14 ms stagger per dot).
+    /// Respects Windows <see cref="UISettings.AnimationsEnabled"/>.
+    /// </summary>
+    public static void AnimateStaggeredPopIn(IReadOnlyList<FrameworkElement> elements, int staggerMs = 14, int initialDelayMs = 28)
+    {
+        if (elements.Count == 0) return;
+
+        if (!AnimationsEnabled)
+        {
+            for (int i = 0; i < elements.Count; i++)
+            {
+                Visual v = ElementCompositionPreview.GetElementVisual(elements[i]);
+                v.StopAnimation("Scale");
+                v.StopAnimation("Opacity");
+                v.Scale = Vector3.One;
+                v.Opacity = 1f;
+            }
+            return;
+        }
+
+        for (int i = 0; i < elements.Count; i++)
+        {
+            FrameworkElement el = elements[i];
+            Visual visual = ElementCompositionPreview.GetElementVisual(el);
+            Compositor comp = visual.Compositor;
+
+            float w = el.Width > 0 ? (float)el.Width : (float)Math.Max(el.ActualWidth, 26.0);
+            float h = el.Height > 0 ? (float)el.Height : (float)Math.Max(el.ActualHeight, 26.0);
+            visual.CenterPoint = new Vector3(w * 0.5f, h * 0.5f, 0f);
+
+            int delay = initialDelayMs + Math.Min(i, 32) * staggerMs;
+            CubicBezierEasingFunction springEase = comp.CreateCubicBezierEasingFunction(
+                new Vector2(0.34f, 1.56f),
+                new Vector2(0.64f, 1.0f));
+
+            Vector3KeyFrameAnimation scaleAnim = comp.CreateVector3KeyFrameAnimation();
+            scaleAnim.Duration = TimeSpan.FromMilliseconds(240);
+            scaleAnim.DelayTime = TimeSpan.FromMilliseconds(delay);
+            scaleAnim.DelayBehavior = AnimationDelayBehavior.SetInitialValueBeforeDelay;
+            scaleAnim.InsertKeyFrame(0f, new Vector3(0.32f, 0.32f, 1f));
+            scaleAnim.InsertKeyFrame(1f, Vector3.One, springEase);
+
+            ScalarKeyFrameAnimation opacityAnim = comp.CreateScalarKeyFrameAnimation();
+            opacityAnim.Duration = TimeSpan.FromMilliseconds(140);
+            opacityAnim.DelayTime = TimeSpan.FromMilliseconds(delay);
+            opacityAnim.DelayBehavior = AnimationDelayBehavior.SetInitialValueBeforeDelay;
+            opacityAnim.InsertKeyFrame(0f, 0f);
+            opacityAnim.InsertKeyFrame(1f, 1f);
+
+            visual.StartAnimation("Scale", scaleAnim);
+            visual.StartAnimation("Opacity", opacityAnim);
+        }
+    }
+
+    /// <summary>
+    /// Tactile spring pop bounce matching <c>cpPop(el, from)</c> in <c>app.js</c>
+    /// (swatch tap feedback and newly added recent color pop-in).
+    /// </summary>
+    public static void AnimatePopBounce(FrameworkElement element, float fromScale = 0.72f)
+    {
+        if (!AnimationsEnabled) return;
+        Visual visual = ElementCompositionPreview.GetElementVisual(element);
+        Compositor comp = visual.Compositor;
+
+        float w = element.Width > 0 ? (float)element.Width : (float)Math.Max(element.ActualWidth, 26.0);
+        float h = element.Height > 0 ? (float)element.Height : (float)Math.Max(element.ActualHeight, 26.0);
+        visual.CenterPoint = new Vector3(w * 0.5f, h * 0.5f, 0f);
+
+        CubicBezierEasingFunction bounceEase = comp.CreateCubicBezierEasingFunction(
+            new Vector2(0.34f, 1.62f),
+            new Vector2(0.64f, 1.0f));
+
+        Vector3KeyFrameAnimation scaleAnim = comp.CreateVector3KeyFrameAnimation();
+        scaleAnim.Duration = TimeSpan.FromMilliseconds(260);
+        scaleAnim.InsertKeyFrame(0f, new Vector3(fromScale, fromScale, 1f));
+        scaleAnim.InsertKeyFrame(1f, Vector3.One, bounceEase);
+        visual.StartAnimation("Scale", scaleAnim);
+    }
+
+    /// <summary>
+    /// Smoothly animates a toggle switch thumb along X (matches <c>.tmsw::after</c> in <c>app.src.html</c>).
+    /// </summary>
+    public static void AnimateSlideX(UIElement element, float targetX, bool animate = true)
+    {
+        ElementCompositionPreview.SetIsTranslationEnabled(element, true);
+        Visual visual = ElementCompositionPreview.GetElementVisual(element);
+
+        if (!animate || !AnimationsEnabled)
+        {
+            visual.StopAnimation("Translation.X");
+            visual.Properties.InsertVector3("Translation", new Vector3(targetX, 0f, 0f));
+            return;
+        }
+
+        Compositor comp = visual.Compositor;
+        CubicBezierEasingFunction ease = comp.CreateCubicBezierEasingFunction(
+            new Vector2(0.30f, 1.40f),
+            new Vector2(0.50f, 1.00f));
+
+        ScalarKeyFrameAnimation anim = comp.CreateScalarKeyFrameAnimation();
+        anim.Duration = TimeSpan.FromMilliseconds(200);
+        anim.InsertKeyFrame(1f, targetX, ease);
+        visual.StartAnimation("Translation.X", anim);
+    }
+
+    /// <summary>
+    /// Attaches subtle 1.1x hover scale for mouse/pen pointers only (matches <c>@media (hover:hover)</c> in <c>app.src.html</c>).
+    /// </summary>
+    public static void AttachHoverScale(FrameworkElement button, float hoverScale = 1.10f)
+    {
+        button.PointerEntered += (_, e) =>
+        {
+            if (e.Pointer.PointerDeviceType == PointerDeviceType.Touch || !AnimationsEnabled) return;
+            AnimateScaleTo(button, hoverScale, 120);
+        };
+        button.PointerExited += (_, _) =>
+        {
+            if (!AnimationsEnabled) return;
+            AnimateScaleTo(button, 1.0f, 120);
+        };
+        button.PointerCaptureLost += (_, _) =>
+        {
+            if (!AnimationsEnabled) return;
+            AnimateScaleTo(button, 1.0f, 120);
+        };
+    }
+
+    /// <summary>
+    /// Attaches subtle -1.5 DIP vertical hover lift for Washi-Tape pattern swatches (matches <c>app.src.html</c>).
+    /// </summary>
+    public static void AttachHoverLift(UIElement trigger, UIElement liftedContent, float liftY = -1.5f)
+    {
+        ElementCompositionPreview.SetIsTranslationEnabled(liftedContent, true);
+        trigger.PointerEntered += (_, e) =>
+        {
+            if (e.Pointer.PointerDeviceType == PointerDeviceType.Touch || !AnimationsEnabled) return;
+            AnimateTranslateY(liftedContent, liftY, 160);
+        };
+        trigger.PointerExited += (_, _) =>
+        {
+            if (!AnimationsEnabled) return;
+            AnimateTranslateY(liftedContent, 0f, 160);
+        };
+        trigger.PointerCaptureLost += (_, _) =>
+        {
+            if (!AnimationsEnabled) return;
+            AnimateTranslateY(liftedContent, 0f, 160);
+        };
+    }
+
+    private static void AnimateScaleTo(FrameworkElement el, float scale, int durationMs)
+    {
+        Visual visual = ElementCompositionPreview.GetElementVisual(el);
+        Compositor comp = visual.Compositor;
+
+        float w = el.Width > 0 ? (float)el.Width : (float)Math.Max(el.ActualWidth, 26.0);
+        float h = el.Height > 0 ? (float)el.Height : (float)Math.Max(el.ActualHeight, 26.0);
+        visual.CenterPoint = new Vector3(w * 0.5f, h * 0.5f, 0f);
+
+        Vector3KeyFrameAnimation anim = comp.CreateVector3KeyFrameAnimation();
+        anim.Duration = TimeSpan.FromMilliseconds(durationMs);
+        anim.InsertKeyFrame(1f, new Vector3(scale, scale, 1f));
+        visual.StartAnimation("Scale", anim);
+    }
+
+    private static void AnimateTranslateY(UIElement el, float targetY, int durationMs)
+    {
+        Visual visual = ElementCompositionPreview.GetElementVisual(el);
+        Compositor comp = visual.Compositor;
+
+        ScalarKeyFrameAnimation anim = comp.CreateScalarKeyFrameAnimation();
+        anim.Duration = TimeSpan.FromMilliseconds(durationMs);
+        anim.InsertKeyFrame(1f, targetY);
+        visual.StartAnimation("Translation.Y", anim);
     }
 
     /// <summary>Converts HSV (h: 0..360, s: 0..1, v: 0..1) to Windows.UI.Color (matches <c>hsvHex</c> in <c>app.js</c>).</summary>

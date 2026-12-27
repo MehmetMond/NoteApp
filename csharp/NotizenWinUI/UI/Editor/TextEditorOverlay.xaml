@@ -88,9 +88,15 @@
                          Points="15,2.5 15,15 2.5,15"
                          Width="16"
                          Height="16"
+                         Opacity="0.72"
                          HorizontalAlignment="Right"
                          VerticalAlignment="Bottom"
-                         IsHitTestVisible="False"/>
+                         RenderTransformOrigin="1,1"
+                         IsHitTestVisible="False">
+                    <Polygon.RenderTransform>
+                        <ScaleTransform x:Name="MoveTriangleScale" ScaleX="1" ScaleY="1"/>
+                    </Polygon.RenderTransform>
+                </Polygon>
             </Grid>
 
             <!-- Floating rich-text formatting toolbar (#txBar) -->
@@ -98,7 +104,15 @@
                     CornerRadius="12"
                     BorderThickness="1"
                     Padding="4"
+                    Translation="0,0,16"
+                    RenderTransformOrigin="0.5,1"
                     SizeChanged="FormatBar_SizeChanged">
+                <Border.Shadow>
+                    <ThemeShadow/>
+                </Border.Shadow>
+                <Border.RenderTransform>
+                    <CompositeTransform x:Name="FormatBarTransform"/>
+                </Border.RenderTransform>
                 <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
                     <!-- Font family selector (6 NoteApp fonts) -->
                     <ComboBox x:Name="FontCombo"

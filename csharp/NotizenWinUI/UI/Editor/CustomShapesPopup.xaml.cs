@@ -261,43 +261,63 @@ public sealed partial class CustomShapesPopup : UserControl
             Content = stack
         };
         ToolTipService.SetToolTip(pickBtn, template.Name);
+        pickBtn.PointerEntered += (_, _) =>
+        {
+            if (!isSelected)
+            {
+                pickBtn.Background = new SolidColorBrush(HoverColor(dark));
+                thumbFrame.BorderBrush = new SolidColorBrush(AccentColor(dark));
+            }
+        };
+        pickBtn.PointerExited += (_, _) =>
+        {
+            if (!isSelected)
+            {
+                pickBtn.Background = new SolidColorBrush(Color.FromArgb(0, 0, 0, 0));
+                thumbFrame.BorderBrush = new SolidColorBrush(BorderColor(dark));
+            }
+        };
         pickBtn.Click += (_, _) =>
         {
             if (_updatingUi) return;
             ShapeSelected?.Invoke(template);
         };
 
-        // Top-right ✕ delete button
+        // Top-right ✕ delete button (isolated hit-testing so clicks/taps never leak to pickBtn)
         var delIcon = CreateCrossIcon(MutedColor(dark));
 
         var delBtn = new Button
         {
-            Width = 24,
-            Height = 24,
-            MinWidth = 24,
-            MinHeight = 24,
+            Width = 26,
+            Height = 26,
+            MinWidth = 26,
+            MinHeight = 26,
             Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(12),
+            CornerRadius = new CornerRadius(13),
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(0, 3, 5, 0),
+            Margin = new Thickness(0, 2, 4, 0),
             Background = new SolidColorBrush(PanelColor(dark)),
             BorderBrush = new SolidColorBrush(BorderColor(dark)),
             BorderThickness = new Thickness(1),
-            Opacity = 0.85,
+            Opacity = 0.88,
             Content = delIcon
         };
         ToolTipService.SetToolTip(delBtn, "Form löschen");
         delBtn.PointerEntered += (_, _) =>
         {
             delBtn.Opacity = 1.0;
+            delBtn.BorderBrush = new SolidColorBrush(DangerColor(dark));
             delIcon.Stroke = new SolidColorBrush(DangerColor(dark));
         };
         delBtn.PointerExited += (_, _) =>
         {
-            delBtn.Opacity = 0.85;
+            delBtn.Opacity = 0.88;
+            delBtn.BorderBrush = new SolidColorBrush(BorderColor(dark));
             delIcon.Stroke = new SolidColorBrush(MutedColor(dark));
         };
+        delBtn.PointerPressed += (_, args) => args.Handled = true;
+        delBtn.Tapped += (_, args) => args.Handled = true;
         delBtn.Click += (_, _) =>
         {
             if (_updatingUi) return;
@@ -801,5 +821,6 @@ public sealed partial class CustomShapesPopup : UserControl
     private static Color DashColor(bool dark) => dark ? Color.FromArgb(255, 0x44, 0x46, 0x4C) : Color.FromArgb(255, 0xCF, 0xCF, 0xC8);
     private static Color AccentColor(bool dark) => dark ? Color.FromArgb(255, 0x6B, 0x97, 0xFF) : Color.FromArgb(255, 0x2F, 0x6F, 0xED);
     private static Color AccentSoftColor(bool dark) => dark ? Color.FromArgb(255, 0x2A, 0x35, 0x50) : Color.FromArgb(255, 0xE6, 0xEE, 0xFE);
+    private static Color HoverColor(bool dark) => dark ? Color.FromArgb(255, 0x2F, 0x31, 0x35) : Color.FromArgb(255, 0xEC, 0xEC, 0xEA);
     private static Color DangerColor(bool dark) => dark ? Color.FromArgb(255, 0xFF, 0x6B, 0x5E) : Color.FromArgb(255, 0xD9, 0x30, 0x25);
 }
