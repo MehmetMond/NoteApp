@@ -1214,10 +1214,11 @@ function levelCover(L) {
 }
 function clearTiles() {
   for (const t of tiles.values()) tilePool.push(t); for (const t of stale.values()) tilePool.push(t);
-  tiles.clear(); stale.clear(); fallbackL = null; requestDraw();
+  tiles.clear(); stale.clear(); fallbackL = null; shownFull = false; requestDraw();
 }
 function invalidateBox(b) {
   if (!b) return;
+  shownFull = false;
   for (const [k, t] of tiles) if (boxHit(t.wb, b)) {
     tiles.delete(k);
     if (t.L !== S.level) { tilePool.push(t); continue; }
@@ -1287,6 +1288,7 @@ function forTiles(bb, fn) {
   }
 }
 function paintOnTop(list) {
+  shownFull = false;
   const s = S.level * DPR;
   forTiles(contentBox(list), (t, i, j) => {
     const ctx = t.ctx; ctx.save(); ctx.setTransform(s, 0, 0, s, -i * T, -j * T);
@@ -1310,6 +1312,7 @@ function stripRects(st, s) {   // Gerätepixel bei Stufe s: Stücke von höchste
   flush(); return out;
 }
 function repaintStrips(list, within) {   // within: Kästen (Welt), nur der Schnitt der Streifen mit ihnen wird neu gemalt
+  shownFull = false;
   const s = S.level * DPR; let rects = list.flatMap(st => stripRects(st, s));
   if (within) {
     const out = [];
@@ -1355,9 +1358,9 @@ function mainRange(L, wide) {
 // Was zuletzt auf cvMain steht: Ursprung und Ansicht (shownSig) und je Kachelplatz die Kachel mit ihrem Stand. Bleibt
 // beides gleich (Schreiben, Radieren, Rückgängig, Verschieben im Rand …), malt draw() nur die Plätze neu, deren Kachel
 // sich geändert hat oder neu da ist, statt jedes Mal den ganzen Bildschirm: spart Grafikarbeit und Akku
-let shownSig = '';
+let shownSig = '', shownFull = false;
 const shownSlots = new Map();
-cvMain.addEventListener('contextrestored', () => { shownSig = ''; requestDraw(); });
+cvMain.addEventListener('contextrestored', () => { shownSig = ''; shownFull = false; requestDraw(); });
 // cur: Ebene L ist die aktuelle (merkt sich die Plätze); only: nur geänderte Plätze malen; r: Bereich (mainRange)
 function drawLevel(ctx, L, cur, only, r) {
   if ((r.i1 - r.i0 + 1) * (r.j1 - r.j0 + 1) > 400) {
@@ -1444,7 +1447,20 @@ function draw() {
   const ctx = ctxMain, L = S.level, txD = Math.round(S.view.tx * DPR), tyD = Math.round(S.view.ty * DPR);
   // Ursprung behalten, solange der Bildschirm (Kacheln unskaliert) ganz im Rand liegt; sonst hierher legen
   const wide = PADD > 0 && S.view.z === L;
-  if (!wide || Math.abs(txD - orgX) > PADD || Math.abs(tyD - orgY) > PADD) { orgX = txD; orgY = tyD; }
+  // Schneller Weg beim Verschieben im Rand: alle Kacheln stehen schon auf cvMain, nur per GPU-Transform verschieben
+  if (shownFull && wide && Math.abs(txD - orgX) <= PADD && Math.abs(tyD - orgY) <= PADD) {
+    const fastSig = [L, S.view.z, orgX + PADD, orgY + PADD, true, cvMain.width, cvMain.height].join('|');
+    if (fastSig === shownSig) {
+      const dx = txD - orgX, dy = tyD - orgY;
+      const mt = dx || dy ? `translate3d(${dx / DPR}px, ${dy / DPR}px, 0px)` : '';
+      if (cvMain.style.transform !== mt) cvMain.style.transform = mt;
+      if (paperSize()) { const t = (currentSheet() + 1) + ' / ' + sheetCount(), el = $('#sheetNo'); if (el.textContent !== t) el.textContent = t; }
+      placeSelbar();
+      if (action && action.kind === 'shape') requestLive();
+      return;
+    }
+  }
+  if (!wide || Math.abs(txD - orgX) > PADD || Math.abs(tyD - orgY) > PADD) { orgX = txD; orgY = tyD; shownFull = false; }
   const r = mainRange(L, wide), sr = tileRange(L), missing = [];
   let have = 0;
   for (let j = r.j0; j <= r.j1; j++) for (let i = r.i0; i <= r.i1; i++) if (!tiles.has(tkey(L, i, j))) missing.push([i, j]); else have++;
@@ -1462,7 +1478,8 @@ function draw() {
     const first = have === 0 && fallbackL == null;
     // mitten im Zoomen (Stufe passt nicht): Kacheln der alten Stufe würden gleich verworfen; die Ränder zeigt die Übersicht
     const zooming = (gesture || wheelT) && S.view.z !== L, ovOk = !!ov && ov.note === S.note && ov.items === S.items && ov.dark === S.dark;
-    const t0 = performance.now(), budget = first ? 250 : 7, maxN = first ? Infinity : zooming ? (ovOk ? 0 : 1) : (gesture || wheelT ? 3 : 8);
+    const t0 = performance.now(), budget = first ? 250 : (IOS && (gesture || coastId) ? 3.5 : 7);
+    const maxN = first ? Infinity : zooming ? (ovOk ? 0 : 1) : ((gesture || coastId) ? (IOS ? 1 : 3) : wheelT ? 3 : 8);
     let done = 0;
     while (missing.length && done < maxN && performance.now() - t0 < budget) { const [i, j] = missing.shift(); renderTile(L, i, j); done++; }
   }
@@ -1488,9 +1505,10 @@ function draw() {
     }
   }
   drawLevel(ctx, L, true, only, r);
+  shownFull = !missing.length && !stale.size && wide && !gaps && sig === shownSig;
   // Leinwand an die Ansicht schieben (ganze Gerätepixel; die Leinwand liegt um den Rand nach oben links versetzt)
   const dx = txD - orgX + PADD - r.off, dy = tyD - orgY + PADD - r.off;
-  const mt = dx || dy ? `translate(${dx / DPR}px, ${dy / DPR}px)` : '';   // so, wie der Browser es zurückgibt
+  const mt = dx || dy ? `translate3d(${dx / DPR}px, ${dy / DPR}px, 0px)` : '';   // GPU-Schicht (auch Safari 120 Hz)
   if (cvMain.style.transform !== mt) cvMain.style.transform = mt;
   if (missing.length) requestDraw();
   else { if (fallbackL != null && !gesture && !wheelT) fallbackL = null; schedulePrefetch(); }
@@ -1625,7 +1643,7 @@ function liveClear() {
 let liveOpacity = '';            // Deckkraft beim Schreiben (Textmarker)
 const hovers = new Map();        // pointerId -> Zeitgeber fürs Vergessen (0: ist da)
 function liveVis() {
-  const o = liveBB || action || hovers.size || S.fingerDraw ? liveOpacity : '0';
+  const o = IOS || liveBB || action || hovers.size || S.fingerDraw ? liveOpacity : '0';
   if (cvLive.style.opacity !== o) cvLive.style.opacity = o;
 }
 function hoverIn(e) {
@@ -1749,7 +1767,7 @@ function resize() {
     liveBB = null;   // neue Größe: die Live-Ebene ist leer
     if (action && action.kind === 'draw') { action.noComposite = true; endAction(false); }
   }
-  if (cvMain.width !== w + 2 * PADD || cvMain.height !== h + 2 * PADD) { cvMain.width = w + 2 * PADD; cvMain.height = h + 2 * PADD; shownSig = ''; }
+  if (cvMain.width !== w + 2 * PADD || cvMain.height !== h + 2 * PADD) { cvMain.width = w + 2 * PADD; cvMain.height = h + 2 * PADD; shownSig = ''; shownFull = false; }
   const ms = cvMain.style; ms.left = ms.top = -PADC + 'px'; ms.width = VW + 2 * PADC + 'px'; ms.height = VH + 2 * PADC + 'px';
   if (oldDPR !== DPR) { clearTiles(); patCache.clear(); }
   if (ncCur) { drawNoteInk(); placeNoteCard(); } else closeMenus();
@@ -1805,7 +1823,7 @@ function setView(tx, ty, z, settle) {
   if (settle) settleZoom();
   else if (z / S.level < 0.6 || z / S.level > 1.8) switchLevel(z);
   requestDraw(); if (S.sel || (action && action.kind !== 'draw')) requestLive();
-  viewChanged();
+  if (!gesture && !coastId) viewChanged();
 }
 function settleZoom() {
   if (S.level !== S.view.z) { switchLevel(S.view.z); requestDraw(); }
@@ -2933,7 +2951,9 @@ let action = null;           // aktuelle Stift-/Maus-Aktion
 const touches = new Map();   // aktive Finger
 let gesture = null, penActiveUntil = 0, spaceDown = false;
 
-function capture(e) { try { cvLive.setPointerCapture(e.pointerId); } catch (err) {} }
+// iPadOS Safari: setPointerCapture mit Apple Pencil führt bei schnellen Folgestrichen zu verschluckten pointerdown-
+// Ereignissen (WebKit-Capture-Bug); stattdessen werden pointermove/up/cancel auf window mitverfolgt
+function capture(e) { if (IOS) return; try { cvLive.setPointerCapture(e.pointerId); } catch (err) {} }
 function localXY(e, r = cvLive.getBoundingClientRect()) { return [e.clientX - r.left, e.clientY - r.top]; }
 function pressureOf(e) { return e.pointerType === 'pen' ? clamp(e.pressure || 0.5, 0.05, 1) : 0.5; }
 
@@ -3184,6 +3204,7 @@ function commitLive(list, noComposite, sync) {
       for (let i = Math.max(r.i0, Math.floor(bb[0] * s / T)); i <= Math.min(r.i1, Math.floor(bb[2] * s / T)); i++) if (!tiles.has(tkey(L, i, j))) renderTile(L, i, j);
   }
   if (inView) {
+    shownFull = false;
     const txD = Math.round(S.view.tx * DPR), tyD = Math.round(S.view.ty * DPR);
     for (const [k, t] of tiles) {
       if (!boxHit(t.wb, bb)) continue;
@@ -3239,15 +3260,40 @@ function endAction(cancel) {
 function cancelAction() { if (action) endAction(true); }
 
 /* Finger-Gesten: ein Finger verschiebt, zwei Finger zoomen, Zwei-Finger-Tipp = Rückgängig */
+// Sanftes Ausgleiten beim Verschieben mit dem Finger auf dem iPad (wie in GoodNotes / Apple Notes)
+let coastId = 0, coastV = null;
+function stopCoast() {
+  if (!coastId) return;
+  cancelAnimationFrame(coastId); coastId = 0; coastV = null;
+  if (S.note) { settleZoom(); viewChanged(); }
+}
+function startCoast(vx, vy) {
+  stopCoast();
+  if (!IOS || !S.note || Math.hypot(vx, vy) < 0.15) return;
+  let last = performance.now();
+  coastV = [clamp(vx, -4.5, 4.5), clamp(vy, -4.5, 4.5)];
+  const step = now => {
+    if (!coastId || !S.note || gesture || action) { stopCoast(); return; }
+    const dt = clamp(now - last, 4, 34); last = now;
+    const f = Math.pow(0.92, dt / 16);
+    coastV[0] *= f; coastV[1] *= f;
+    if (Math.hypot(coastV[0], coastV[1]) < 0.06) { stopCoast(); return; }
+    setView(S.view.tx + coastV[0] * dt, S.view.ty + coastV[1] * dt, S.view.z);
+    coastId = requestAnimationFrame(step);
+  };
+  coastId = requestAnimationFrame(step);
+}
 function gestureStart() {
+  stopCoast();
   const pts = [...touches.values()];
   if (!pts.length) { gesture = null; return; }
   const c = pts.length >= 2 ? [(pts[0].x + pts[1].x) / 2, (pts[0].y + pts[1].y) / 2] : [pts[0].x, pts[0].y];
   const d = pts.length >= 2 ? Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) : 0;
-  const prev = gesture;
+  const prev = gesture, now = performance.now();
   gesture = { c0: c, d0: d, tx: S.view.tx, ty: S.view.ty, z: S.view.z, n: pts.length,
-    t0: prev ? prev.t0 : performance.now(), view0: prev ? prev.view0 : { ...S.view },
-    maxN: Math.max(prev ? prev.maxN : 0, pts.length), moved: prev ? prev.moved : false, cancelled: prev ? prev.cancelled : false };
+    t0: prev ? prev.t0 : now, view0: prev ? prev.view0 : { ...S.view },
+    maxN: Math.max(prev ? prev.maxN : 0, pts.length), moved: prev ? prev.moved : false, cancelled: prev ? prev.cancelled : false,
+    lc: c, lt: now, vx: 0, vy: 0 };
 }
 function gestureMove() {
   const g = gesture, pts = [...touches.values()];
@@ -3256,17 +3302,25 @@ function gestureMove() {
   if (Math.hypot(c[0] - g.c0[0], c[1] - g.c0[1]) > 10) g.moved = true;
   if (g.held && g.moved) { g.held = false; closeMenus(); }   // nach dem Gedrückthalten doch verschoben: Blase zu
   if (pts.length >= 2 && g.d0 > 0) {
+    g.vx = g.vy = 0;
     const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
     if (Math.abs(d - g.d0) > 12) g.moved = true;
     const z = clamp(g.z * d / g.d0, 0.1, 8);
     const wx = (g.c0[0] - g.tx) / g.z, wy = (g.c0[1] - g.ty) / g.z;
     setView(c[0] - wx * z, c[1] - wy * z, z);
   } else {
+    const now = performance.now(), dt = now - g.lt;
+    if (dt >= 2 && dt < 120) {
+      const nvx = (c[0] - g.lc[0]) / dt, nvy = (c[1] - g.lc[1]) / dt;
+      g.vx = g.vx * 0.45 + nvx * 0.55; g.vy = g.vy * 0.45 + nvy * 0.55;
+    }
+    g.lc = c; g.lt = now;
     setView(g.tx + c[0] - g.c0[0], g.ty + c[1] - g.c0[1], S.view.z);
   }
 }
 // Der Stift ist da: laufende Finger-Geste (meist der Handballen) abbrechen
 function penArrived() {
+  stopCoast();
   if (gesture) {
     if (performance.now() - gesture.t0 < 500) setView(gesture.view0.tx, gesture.view0.ty, gesture.view0.z, true);
     gesture = null; touches.clear(); settleZoom();
@@ -3305,6 +3359,7 @@ function hoverDot(e) {
 document.addEventListener('pointerdown', e => { if (e.pointerType === 'pen') penActiveUntil = Math.max(penActiveUntil, performance.now() + 600); }, true);
 document.addEventListener('pointermove', e => { if (e.pointerType === 'pen') penActiveUntil = Math.max(penActiveUntil, performance.now() + 300); }, true);
 cvLive.addEventListener('pointerdown', e => {
+  stopCoast();
   hoverIn(e);
   if (e.pointerType === 'touch' && performance.now() < penActiveUntil) return;   // Handballen: schließt auch kein offenes Menü
   penDot.style.display = '';
@@ -3325,16 +3380,14 @@ cvLive.addEventListener('pointerdown', e => {
     return;
   }
   if (e.pointerType === 'pen') { penActiveUntil = performance.now() + 600; penArrived(); }
-  if (action) {
-    if (action.id === e.pointerId) return;
-    endAction(false);                                         // verlorenes pointerup nachholen
-  }
+  if (action) endAction(false);                               // verlorenes pointerup nachholen (iPad nutzt teils dieselbe pointerId)
   if (e.pointerType === 'mouse' && e.button > 2) return;
   capture(e);
   startAction(e);
-  e.preventDefault();
+  // Auf dem iPad darf pointerdown im Text-Werkzeug nicht abgebrochen werden, sonst öffnet Safari die Tastatur nicht
+  if (!(IOS && S.tool === 'text')) e.preventDefault();
 });
-cvLive.addEventListener('pointermove', e => {
+function onLiveMove(e) {
   if (e.pointerType === 'pen') {
     penActiveUntil = Math.max(penActiveUntil, performance.now() + (action ? 600 : 300));
     if (gesture && !action) penArrived();
@@ -3343,13 +3396,15 @@ cvLive.addEventListener('pointermove', e => {
   if (e.pointerType === 'touch' && touches.has(e.pointerId)) { const [x, y] = localXY(e); touches.set(e.pointerId, { x, y }); }   // für eine zweite Hand: aktuelle Position
   if (!action && e.pointerType !== 'touch') hoverDot(e);
   if (action && action.id === e.pointerId) {
-    if (e.pointerType !== 'touch' && e.buttons === 0) { endAction(false); return; }   // Taste wurde unbemerkt losgelassen
+    // iPadOS Safari meldet beim Apple Pencil teils buttons === 0 während des Schreibens (bei leichtem Druck)
+    if (e.pointerType !== 'touch' && !(IOS && e.pointerType === 'pen') && e.buttons === 0) { endAction(false); return; }   // Taste wurde unbemerkt losgelassen
     moveAction(e); return;
   }
   if (e.pointerType === 'touch' && touches.has(e.pointerId)) {
     const [x, y] = localXY(e); touches.set(e.pointerId, { x, y }); gestureMove();
   }
-});
+}
+cvLive.addEventListener('pointermove', onLiveMove);
 function pointerEnd(e) {
   const cancelled = e.type === 'pointercancel';
   if (action && action.id === e.pointerId) {
@@ -3366,10 +3421,14 @@ function pointerEnd(e) {
       if (g && !g.cancelled && g.maxN === 2 && !g.moved && performance.now() - g.t0 < 350) { undo(); toast('Rückgängig', 900); }
       else if (g && !g.cancelled && g.maxN === 1 && !g.moved && performance.now() - g.t0 < 350) {   // Erklärung öffnen oder Tape antippen
         const [x, y] = toWorld(...g.c0), n = noteAt(x, y);
-        if (S.tool === 'text') { const r = cvLive.getBoundingClientRect(); textTap({ sx: g.c0[0], sy: g.c0[1], ex: g.c0[0], wx: x, wy: y, cx: r.left + g.c0[0], cy: r.top + g.c0[1], t0: g.ev0 }); }   // Text schreiben oder bearbeiten
+        if (S.tool === 'text') {
+          if (!g.textDone) { const r = cvLive.getBoundingClientRect(); textTap({ sx: g.c0[0], sy: g.c0[1], ex: g.c0[0], wx: x, wy: y, cx: r.left + g.c0[0], cy: r.top + g.c0[1], t0: g.ev0 }); }
+        }
         else if (n) openNoteCard(n.id, null, noteBox(n));
         else if (S.cornellHide && cornellNotesAt(x, y) >= 0) setCornellHide(false);   // verdeckte Notizen antippen: aufdecken
         else toggleTapeAt(x, y);
+      } else if (IOS && g && !g.cancelled && g.maxN === 1 && g.moved && !g.held && performance.now() - g.lt < 90) {
+        startCoast(g.vx, g.vy);
       }
       settleZoom(); viewChanged();
     } else gestureStart();
@@ -3379,7 +3438,33 @@ cvLive.addEventListener('pointerup', pointerEnd);
 cvLive.addEventListener('pointercancel', pointerEnd);
 cvLive.addEventListener('pointerleave', e => { penDot.style.display = ''; hoverOut(e); });
 cvLive.addEventListener('pointercancel', hoverOut);
-cvLive.addEventListener('lostpointercapture', e => { if (action && action.id === e.pointerId) endAction(false); });
+cvLive.addEventListener('lostpointercapture', e => { if (!IOS && action && action.id === e.pointerId) endAction(false); });
+// iPadOS Safari: 1) Globale Verfolgung statt setPointerCapture (verhindert verlorene Folgestriche beim Apple Pencil),
+// 2) touchstart/touchmove abfangen gegen Scribble, Lupe, Doppel-Tipp-Auswahl und Scroll-Ruckeln,
+// 3) touchend/click fokussiert #txEd synchron in einer echten Benutzergeste, damit die Bildschirmtastatur sofort aufgeht
+if (IOS) {
+  window.addEventListener('pointermove', e => { if (e.target !== cvLive && (action || touches.has(e.pointerId))) onLiveMove(e); });
+  const winEnd = e => { if (e.target !== cvLive && ((action && action.id === e.pointerId) || touches.has(e.pointerId))) pointerEnd(e); };
+  window.addEventListener('pointerup', winEnd);
+  window.addEventListener('pointercancel', winEnd);
+  cvLive.addEventListener('touchstart', e => { if (S.tool !== 'text' || e.touches.length > 1) e.preventDefault(); }, { passive: false });
+  cvLive.addEventListener('touchmove', e => { e.preventDefault(); }, { passive: false });
+  const focusTextOnIos = () => {
+    if (S.tool !== 'text') return;
+    if (action && action.kind === 'text') endAction(false);
+    else if (gesture && !gesture.textDone && !gesture.cancelled && gesture.maxN === 1 && !gesture.moved && touches.size <= 1) {
+      gesture.textDone = true;
+      const [x, y] = toWorld(...gesture.c0), r = cvLive.getBoundingClientRect();
+      textTap({ sx: gesture.c0[0], sy: gesture.c0[1], ex: gesture.c0[0], wx: x, wy: y, cx: r.left + gesture.c0[0], cy: r.top + gesture.c0[1], t0: gesture.ev0 });
+    }
+    if (txEd && !txEdEl.classList.contains('hidden')) {
+      txEdEl.focus({ preventScroll: true });
+      if (txEd.range) { const sel = getSelection(); sel.removeAllRanges(); sel.addRange(txEd.range); txEd.range = null; }
+    }
+  };
+  cvLive.addEventListener('touchend', focusTextOnIos);
+  cvLive.addEventListener('click', focusTextOnIos);
+}
 // Rechtsklick mit der Maus: „Einfügen“ wie beim Gedrückthalten mit dem Finger (Finger und Stift lösen hier nichts aus;
 // Windows meldet auch langes Drücken mit dem Finger als Kontextmenü, das übernimmt armPasteHold)
 cvLive.addEventListener('contextmenu', e => {
@@ -3394,6 +3479,7 @@ window.addEventListener('blur', () => {
   if (spaceDown) { spaceDown = false; setTool(S.tool); }
 });
 cvLive.addEventListener('wheel', e => {
+  stopCoast();
   e.preventDefault();
   const [sx, sy] = localXY(e), unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? VH : 1;
   if (e.ctrlKey) {
@@ -3407,6 +3493,7 @@ document.addEventListener('gesturestart', e => e.preventDefault());   // Safari 
 
 /* ---------- Werkzeugleiste ---------- */
 function setTool(t) {
+  stopCoast();
   if (txEd && t !== 'text') commitText();
   if (action && t !== S.tool) cancelAction();
   S.tool = t;
@@ -4869,7 +4956,7 @@ function inkHover(e) {
 }
 ncLive.addEventListener('pointerdown', e => {
   if (!ncCur || (e.pointerType === 'touch' && performance.now() < penActiveUntil) || (e.pointerType === 'mouse' && e.button !== 0)) return;
-  e.preventDefault(); try { ncLive.setPointerCapture(e.pointerId); } catch (err) {}
+  e.preventDefault(); if (!IOS) try { ncLive.setPointerCapture(e.pointerId); } catch (err) {}
   ncDot.style.display = ''; if (!ncPal.classList.contains('hidden')) popOut(ncPal);
   const r = ncLive.getBoundingClientRect(), k = penErase(e) ? 'eraser' : ncTool;
   if (k === 'eraser') { ncDraw = { id: e.pointerId, r, erase: true }; inkErase(ncDraw, e); return; }
@@ -4886,7 +4973,7 @@ ncLive.addEventListener('pointerdown', e => {
   if (hl || tape) armInkHold(d);
   $('#noteCard').classList.add('inked');
 });
-ncLive.addEventListener('pointermove', e => {
+const onNcMove = e => {
   const d = ncDraw;
   if (!d) { inkHover(e); return; }
   if (e.pointerId !== d.id) return;
@@ -4900,7 +4987,8 @@ ncLive.addEventListener('pointermove', e => {
   if (d.erase) return;
   if (d.redraw || d.hlInc) { if (!d.rq) { d.rq = true; requestAnimationFrame(() => { d.rq = false; if (ncDraw === d) { if (d.redraw) inkRedraw(d); else hlLive(ncLiveCtx, d, DPR * d.s, DPR * d.o[0], DPR * d.o[1]); } }); } }   // höchstens einmal pro Bild
   else inkPiece(d);
-});
+};
+ncLive.addEventListener('pointermove', onNcMove);
 ncLive.addEventListener('pointerleave', () => { if (ncDot.style.display) ncDot.style.display = ''; });
 // zwei Finger: zoomen und schieben (ein eben mit dem Finger begonnener Strich war der Anfang davon und fällt weg)
 const ncTouches = new Map(); let ncPinch = null;
@@ -4913,17 +5001,18 @@ ncLive.addEventListener('pointerdown', e => {
   if (ncTouches.size !== 2) return;
   if (ncDraw && ncDraw.touch) { clearTimeout(ncDraw.holdT); ncDraw = null; liveInkClear(); drawNoteInk(); }
   const p = ncPinchState(), s = ncS(); ncPinch = { d0: p.d, z0: ncView.z, ux: (p.cx - ncView.x) / s, uy: (p.cy - ncView.y) / s };
-  try { ncLive.setPointerCapture(e.pointerId); } catch (err) {}
+  if (!IOS) try { ncLive.setPointerCapture(e.pointerId); } catch (err) {}
   e.stopImmediatePropagation();
 }, true);
-ncLive.addEventListener('pointermove', e => {
+const onNcPinchMove = e => {
   if (!ncTouches.has(e.pointerId)) return;
   const r = ncLive.getBoundingClientRect(); ncTouches.set(e.pointerId, [e.clientX - r.left, e.clientY - r.top]);
   if (!ncPinch || ncTouches.size < 2) return;
   e.stopImmediatePropagation();
   const p = ncPinchState(); ncView.z = clamp(ncPinch.z0 * p.d / ncPinch.d0, 1, 8);
   const s = ncS(); ncView.x = p.cx - ncPinch.ux * s; ncView.y = p.cy - ncPinch.uy * s; ncClampView(); requestNcDraw();
-}, true);
+};
+ncLive.addEventListener('pointermove', onNcPinchMove, true);
 // der Finger, der danach liegen bleibt, schreibt nicht (er hat keinen Strich begonnen)
 const ncTouchUp = e => { if (ncTouches.delete(e.pointerId) && ncTouches.size < 2) ncPinch = null; };
 ncLive.addEventListener('pointerup', ncTouchUp, true); ncLive.addEventListener('pointercancel', ncTouchUp, true);
@@ -4954,6 +5043,14 @@ const endInk = e => {
   drawNoteInk(); liveInkClear();
 };
 ncLive.addEventListener('pointerup', endInk); ncLive.addEventListener('pointercancel', endInk);
+if (IOS) {
+  ncLive.addEventListener('touchstart', e => { e.preventDefault(); }, { passive: false });
+  ncLive.addEventListener('touchmove', e => { e.preventDefault(); }, { passive: false });
+  window.addEventListener('pointermove', e => { if (e.target !== ncLive && (ncDraw || ncTouches.has(e.pointerId))) { onNcPinchMove(e); onNcMove(e); } });
+  const winNcEnd = e => { if (e.target !== ncLive && ((ncDraw && ncDraw.id === e.pointerId) || ncTouches.has(e.pointerId))) { ncTouchUp(e); endInk(e); } };
+  window.addEventListener('pointerup', winNcEnd);
+  window.addEventListener('pointercancel', winNcEnd);
+}
 // Knopf oben links: zeigt Werkzeug und Farbe; ein Tipp klappt Werkzeuge, Farben, Tape-Muster und Dicken auf. Farbe,
 // Muster oder Dicke gewählt: die Auswahl geht wieder zu (Werkzeug gewählt: bleibt offen für die Farbe)
 function ncToolBtn() {
@@ -5126,10 +5223,18 @@ function openTextEd(it, cx, cy, at) {
   runsToDom(txEdEl, it ? it.runs : []);
   for (const e of [txEdEl, txBar, txGrip, txMove]) e.classList.remove('hidden');
   renderTextBar(); styleTextEd();
-  txEdEl.focus({ preventScroll: true });
   const sel = getSelection(); let r = it && cx != null && document.caretRangeFromPoint ? document.caretRangeFromPoint(cx, cy) : null;
   if (!r || !txEdEl.contains(r.startContainer)) { r = document.createRange(); r.selectNodeContents(txEdEl); r.collapse(false); }   // sonst ans Ende
-  sel.removeAllRanges(); sel.addRange(r);
+  // Auf dem iPad öffnet focus() erst in touchend/click die Bildschirmtastatur; wäre txEdEl schon aus pointerup fokussiert,
+  // ignoriert WebKit das zweite focus() — deshalb dort erst im folgenden touchend fokussieren (mit Fallback im nächsten Bild)
+  if (IOS) {
+    txEd.range = r;
+    const tRef = txEd;
+    requestAnimationFrame(() => { if (txEd === tRef && document.activeElement !== txEdEl) { txEdEl.focus({ preventScroll: true }); if (tRef.range) { sel.removeAllRanges(); sel.addRange(tRef.range); tRef.range = null; } } });
+  } else {
+    txEdEl.focus({ preventScroll: true });
+    sel.removeAllRanges(); sel.addRange(r);
+  }
   if (it) { invalidateBox(itemBox(it)); requestDraw(); }
   popIn(txBar, null);
 }
@@ -5144,12 +5249,14 @@ function styleTextEd() {
 function placeTextBar() {
   if (!txEd) return;
   const r = txEdEl.getBoundingClientRect(), bw = txBar.offsetWidth, bh = txBar.offsetHeight, top = barBottom() + 6;
+  const vv = window.visualViewport, vh = vv ? vv.height + vv.offsetTop : innerHeight;
   txGrip.style.left = r.right + 4 + 'px'; txGrip.style.top = r.top + 'px'; txGrip.style.height = Math.max(16, r.height - 12) + 'px';
   txMove.style.left = r.right - 4 + 'px'; txMove.style.top = r.bottom - 8 + 'px';   // Dreieck unten rechts, unter dem Griff
   let y = r.top - bh - 14; if (y < top) y = r.bottom + 14;
-  if (y + bh > innerHeight - 6) y = Math.max(top, innerHeight - 6 - bh);
+  if (y + bh > vh - 6) y = Math.max(top, vh - 6 - bh);
   txBar.style.left = clamp(r.left, 8, Math.max(8, innerWidth - bw - 8)) + 'px'; txBar.style.top = y + 'px';
 }
+if (window.visualViewport) window.visualViewport.addEventListener('resize', () => { if (txEd) placeTextBar(); });
 function hideTextEd() {
   for (const e of [txEdEl, txBar, txGrip, txMove]) e.classList.add('hidden');
   if (document.activeElement === txEdEl) txEdEl.blur();   // Bildschirmtastatur zu
@@ -6207,8 +6314,9 @@ async function newPage() {
   if (navBusy || S.note) return;
   let fmt;
   try {
-    // Format abfragen, vorausgewählt wie die letzte Seite im Buch (sonst wie zuletzt gewählt)
-    const { books, notes } = await ensureBooks(), book = books.find(b => b.id === homeBook);
+    // Format abfragen, vorausgewählt wie die letzte Seite im Buch (sonst wie zuletzt gewählt).
+    // Wenn homeData schon da ist, synchron auslesen, damit dialog() auf dem iPad direkt im Tipp fokussiert (Tastatur!)
+    const { books, notes } = homeData.books.length ? homeData : await ensureBooks(), book = books.find(b => b.id === homeBook);
     const last = book && notes.filter(x => x.book === book.id).sort(byCreated).pop();
     const st = store.get('paper', {}), was = last ? (last.paper && PAPER[last.paper.f] ? last.paper : { f: 'inf', o: st.o }) : st;
     fmt = await askPage({ f: PAPER[was.f] ? was.f : 'inf', o: was.o === 'l' ? 'l' : 'p', ...(was.t === 'cornell' ? { t: 'cornell' } : {}) });
@@ -6285,6 +6393,7 @@ async function flushNote() {
   if (S.thumbDirty && S.note) { try { S.note.thumb = await makeThumb(); S.thumbDirty = false; } catch (e) {} await saveNow(); }
 }
 async function closeNote() {
+  stopCoast();
   if (!S.note || navBusy) return;
   if (ncCur) closeMenus();
   if (txEd) commitText();
