@@ -622,6 +622,26 @@ function strokeAlpha(s) {
   if (s.hl) return s.al ? Math.min(1, s.al * hlAlpha() / HL_ALPHA.light) : hlAlpha();
   return s.al > 0 && s.al < 1 ? s.al : 1;
 }
+// Deckkraft einer Auswahl (#sAlpha / #alphaMenu): bei Texten it.op (it.al ist dort die Ausrichtung!)
+const ALPHA_PRESETS = [10, 25, 50, 75, 100];
+const alphaEditable = it => (it.t === 's' && !it.tp && !it.nt) || it.t === 'x';
+function itemAlpha(it) {
+  if (it.t === 'x') return it.op > 0 && it.op <= 1 ? it.op : 1;
+  if (it.t === 's' && !it.tp && !it.nt) return it.al > 0 && it.al <= 1 ? it.al : (it.hl ? ALPHA_DEFAULT.hl : ALPHA_DEFAULT.pen);
+  return 1;
+}
+function withAlpha(it, a) {   // a: 0.1..1 oder null (= Standard)
+  if (!alphaEditable(it)) return it;
+  if (it.t === 'x') {
+    const next = a != null && a < 1 ? a : undefined;
+    if (it.op === next) return it;
+    const n = { ...it }; if (next !== undefined) n.op = next; else delete n.op; return n;
+  }
+  const def = it.hl ? ALPHA_DEFAULT.hl : ALPHA_DEFAULT.pen;
+  const next = a != null && Math.round(a * 100) !== Math.round(def * 100) ? a : undefined;
+  if (it.al === next) return it;
+  const n = { ...it }; if (next !== undefined) n.al = next; else delete n.al; return n;
+}
 // Ein Strich mit seinem Pfad: Kacheln, Formvorschau und Vorschaubilder zeichnen alle genau so. Der ganze Strich ist ein
 // Pfad: wo er sich selbst überlappt, wird er mit Deckkraft nicht dunkler
 function fillStroke(ctx, s, P) {
@@ -714,6 +734,7 @@ function textLayout(it) {
 function drawText(ctx, it) {
   const L = textLayout(it), th = Math.max(it.fs / 15, 0.6);
   ctx.save(); ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+  if (it.op > 0 && it.op < 1) ctx.globalAlpha = it.op;
   for (const ln of L.lines) for (const f of ln.frags) {
     const x = it.x + ln.dx + f.x, y = it.y + ln.base;
     ctx.fillStyle = colorOf(f.r.c || it.c);
@@ -1903,6 +1924,7 @@ function stepHistory(from, to) {
   to.push(S.items); const it = from.pop(); setItems(it); setSheets(it.sheets); hideTapeMenu();
   const live = new Set(it.map(i => i.id)), still = new Set(keep.filter(id => live.has(id)));   // Auswahl bleibt, soweit es sie noch gibt
   if (still.size) setSel(still, auto); else clearSel();
+  if (isOpen($('#alphaMenu'))) { alEdit = null; renderAlphaMenu(); }
   markDirty(); requestDraw(); updateUndo();
 }
 function undo() { stepHistory(S.undo, S.redo); }
@@ -2002,10 +2024,11 @@ function setSel(ids, auto = false) {   // auto: eben gezeichnet (nur im Formen-W
 function selFacts() {
   const s = S.sel; if (s.facts && s.facts.items === S.items) return s.facts;
   const sel = S.items.filter(it => s.ids.has(it.id));
-  return s.facts = { items: S.items, sel, strokes: sel.some(it => it.t === 's'), note: sel.some(it => !it.tp), graph: selGraph() };
+  return s.facts = { items: S.items, sel, strokes: sel.some(it => it.t === 's'), alpha: sel.some(alphaEditable), note: sel.some(it => !it.tp), graph: selGraph() };
 }
 function clearSel() {
   if (action && (action.kind === 'move' || action.kind === 'scale' || action.kind === 'bend')) cancelAction();
+  if (isOpen($('#alphaMenu'))) { popOut($('#alphaMenu')); $('#sAlpha').classList.remove('on'); alEdit = null; }
   S.sel = null; $('#selbar').classList.add('hidden'); $('#shapePop').classList.add('hidden'); requestLive();
 }
 function refreshSel() { if (S.sel) setSel(S.sel.ids, S.sel.auto); }
@@ -2014,6 +2037,7 @@ function placeSelbar() {
   if (!S.sel || !S.note || (S.tool === 'shape' && S.sel.auto) || (action && (action.kind === 'move' || action.kind === 'scale' || action.kind === 'bend'))) { bar.classList.add('hidden'); placeShapePop(false); return; }
   const f = selFacts();
   for (const id of ['#sColor', '#sSize', '#sSave']) $(id).classList.toggle('hidden', !f.strokes);
+  $('#sAlpha').classList.toggle('hidden', !f.alpha);
   $('#sGraph').classList.toggle('hidden', !f.graph);
   $('#sNote').classList.toggle('hidden', !f.note);
   const appear = bar.classList.contains('hidden');   // nur beim Erscheinen aufploppen, nicht bei jedem Nachführen
@@ -4290,7 +4314,7 @@ function popOut(el) {
   popAnims.set(el, [...(popAnims.get(el) || []), a]);
   a.onfinish = () => { if (el.dataset.closing) { delete el.dataset.closing; el.classList.add('hidden'); } a.cancel(); };
 }
-function closeMenus() { saveNoteCard(); hideDim(); $$('.menu').forEach(popOut); $$('.mbtn.on').forEach(b => b.classList.remove('on')); $('#bTune').classList.remove('on'); }
+function closeMenus() { saveNoteCard(); hideDim(); $$('.menu').forEach(popOut); $$('.mbtn.on').forEach(b => b.classList.remove('on')); $('#bTune').classList.remove('on'); $('#sAlpha').classList.remove('on'); alEdit = null; }
 function openMenu(menu, btn) {
   const was = isOpen(menu); closeMenus(); if (was) return;
   menu.classList.remove('hidden');
@@ -4301,7 +4325,7 @@ function openMenu(menu, btn) {
 }
 // Der Dialog schließt kein Menü (eine eigene Form im offenen Formen-Menü löschen)
 document.addEventListener('pointerdown', e => { if (txEd && !e.target.closest('#txEd,#txBar,#txGrip,#txMove')) { commitText(); txClosedAt = e.timeStamp; }   // daneben: Text fertig (dieser Tipp legt keinen neuen an)
-  if (ncCur && e.pointerType === 'touch' && performance.now() < penActiveUntil) return; if (!e.target.closest('.menu') && !e.target.closest('#bBg,#bImg,#bMore,#sizes,#bTune,.mbtn,#dlg,.sw.custom,#sGraph,#sbCustom,#grOpen') && e.target !== cvLive) closeMenus(); }, true);
+  if (ncCur && e.pointerType === 'touch' && performance.now() < penActiveUntil) return; if (!e.target.closest('.menu') && !e.target.closest('#bBg,#bImg,#bMore,#sizes,#bTune,.mbtn,#dlg,.sw.custom,#sGraph,#sAlpha,#sbCustom,#grOpen') && e.target !== cvLive) closeMenus(); }, true);
 $('#bBg').onclick = () => { $$('#bgMenu [data-bg]').forEach(b => b.classList.toggle('on', b.dataset.bg === (S.note.bg || 'dots'))); openMenu($('#bgMenu'), $('#bBg')); };
 $$('#bgMenu [data-bg]').forEach(b => b.onclick = () => { S.note.bg = b.dataset.bg; markDirty(); clearTiles(); closeMenus(); });
 $('#bSheet').onclick = addSheet;
@@ -4363,6 +4387,71 @@ $('#sSize').onclick = () => {
     return { ...it, w, bb: bboxOf(it.pts, w) };
   })); refreshSel();
 };
+/* ---------- Deckkraft der Auswahl (#sAlpha / #alphaMenu) ----------
+   Alle Änderungen innerhalb einer offenen Popup-Sitzung werden zu einem Undo-Schritt gebündelt (wie bei grEdit). */
+let alEdit = null;
+function renderAlphaMenu() {
+  const list = S.sel ? selFacts().sel.filter(alphaEditable) : [];
+  if (!list.length) { closeMenus(); return; }
+  const pcts = list.map(it => Math.round(itemAlpha(it) * 100));
+  const same = pcts.every(v => v === pcts[0]);
+  const avg = Math.round(pcts.reduce((a, b) => a + b, 0) / pcts.length);
+  $('#alVal').textContent = same ? pcts[0] + ' %' : 'Gemischt';
+  $('#alRange').value = same ? pcts[0] : avg;
+  const box = $('#alPresets');
+  if (!box.children.length) {
+    for (const v of ALPHA_PRESETS) {
+      const b = document.createElement('button'); b.dataset.v = v; b.textContent = v + ' %'; b.title = 'Deckkraft ' + v + ' %';
+      b.onclick = () => applySelAlpha(v / 100);
+      box.appendChild(b);
+    }
+  }
+  for (const b of box.children) b.classList.toggle('on', same && +b.dataset.v === pcts[0]);
+  $('#alReset').disabled = list.every(it => it.t === 'x' ? !(it.op > 0 && it.op < 1) : !it.al);
+  $('#alHint').textContent = 'Ändert nur die Auswahl – ein Schritt für Rückgängig.';
+}
+function applySelAlpha(a) {
+  if (!S.sel) return;
+  const val = a == null ? null : clamp(Math.round(a * 100) / 100, 0.1, 1);
+  let changed = false;
+  const next = S.items.map(it => {
+    if (!S.sel.ids.has(it.id) || !alphaEditable(it)) return it;
+    const n = withAlpha(it, val); if (n !== it) changed = true; return n;
+  });
+  if (!changed) { renderAlphaMenu(); return; }
+  if (alEdit && alEdit.items === S.items) { next.sheets = S.items.sheets; setItems(next); markDirty(); requestDraw(); prunePaths(); }
+  else commit(next);
+  if (alEdit) alEdit.items = S.items;
+  refreshSel(); renderAlphaMenu();
+}
+function openAlphaMenu(btn) {
+  const m = $('#alphaMenu'), was = isOpen(m);
+  closeMenus(); if (was || !S.sel || !selFacts().alpha) return;
+  alEdit = { items: null };
+  m.classList.remove('hidden'); renderAlphaMenu(); $('#sAlpha').classList.add('on');
+  const r = btn.getBoundingClientRect(), h = m.offsetHeight, w = m.offsetWidth, top0 = barBottom() + 8;
+  const b = S.sel.bb, [sx0, sy0] = toScreen(b[0], b[1]), [sx1] = toScreen(b[2], b[3]), gap = 20;
+  const sp = $('#shapePop'), spR = !sp.classList.contains('hidden') ? { left: sp.offsetLeft, top: sp.offsetTop, right: sp.offsetLeft + sp.offsetWidth, bottom: sp.offsetTop + sp.offsetHeight } : null;
+  const hitsSp = (l, t) => !!spR && l < spR.right + 8 && l + w > spR.left - 8 && t < spR.bottom + 8 && t + h > spR.top - 8;
+  const tSide = clamp(sy0, top0, Math.max(top0, innerHeight - h - 8));
+  let left, top;
+  if (sx1 + gap + w <= innerWidth - 8 && !hitsSp(sx1 + gap, tSide)) { left = sx1 + gap; top = tSide; }
+  else if (sx0 - gap - w >= 8 && !hitsSp(sx0 - gap - w, tSide)) { left = sx0 - gap - w; top = tSide; }
+  else if (spR && spR.right + 12 + w <= innerWidth - 8) { left = spR.right + 12; top = clamp(spR.top, top0, Math.max(top0, innerHeight - h - 8)); }
+  else if (spR && spR.bottom + 12 + h <= innerHeight - 8) { left = clamp(spR.left, 8, innerWidth - w - 8); top = spR.bottom + 12; }
+  else {
+    left = clamp(r.left + r.width / 2 - w / 2, 8, innerWidth - w - 8);
+    top = r.bottom + 8;
+    if (top + h > innerHeight - 8 && r.top - 8 - h >= top0) top = r.top - 8 - h;
+    top = clamp(top, top0, Math.max(top0, innerHeight - h - 8));
+  }
+  m.style.top = top + 'px'; m.style.maxHeight = Math.max(200, innerHeight - top - 12) + 'px';
+  m.style.left = left + 'px';
+  popIn(m, btn);
+}
+$('#sAlpha').onclick = () => openAlphaMenu($('#sAlpha'));
+$('#alRange').oninput = () => applySelAlpha(+$('#alRange').value / 100);
+$('#alReset').onclick = () => applySelAlpha(null);
 
 document.addEventListener('keydown', e => {
   const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
@@ -5166,7 +5255,7 @@ let pendingFf = null;   // gemerkte eigene Schrift: erst gültig, wenn loadFonts
 const storeText = () => store.set('text', S.text);
 let txEd = null, txClosedAt = -1;   // offener Text: { id (vorhanden) oder null, x, y, w, ff, fs, c, al, orig }
 const txEdEl = $('#txEd'), txBar = $('#txBar'), txGrip = $('#txGrip'), txMove = $('#txMove');
-const textKey = it => JSON.stringify([it.x, it.y, it.w, it.ff, it.fs, it.c, it.al || 'l', it.runs]);
+const textKey = it => JSON.stringify([it.x, it.y, it.w, it.ff, it.fs, it.c, it.al || 'l', it.op || 1, it.runs]);
 function textAt(x, y) {
   for (let k = S.items.length - 1; k >= 0; k--) { const it = S.items[k]; if (it.t === 'x' && x >= it.x - 4 && x <= it.x + it.w + 4 && y >= it.y - 4 && y <= it.y + it.h + 4) return it; }
   return null;
@@ -5218,8 +5307,8 @@ function textRunsFrom(root, t) {
 function openTextEd(it, cx, cy, at) {
   if (txEd) commitText();
   closeMenus(); clearSel();
-  txEd = it ? { id: it.id, x: it.x, y: it.y, w: it.w, ff: it.ff, fs: it.fs, c: it.c, al: it.al || 'l', orig: textKey(it) }
-    : { id: null, x: at.x, y: at.y, w: at.w, ff: S.text.ff, fs: S.text.fs, c: S.color.pen, al: S.text.al };
+  txEd = it ? { id: it.id, x: it.x, y: it.y, w: it.w, ff: it.ff, fs: it.fs, c: it.c, al: it.al || 'l', op: it.op > 0 && it.op < 1 ? it.op : 1, orig: textKey(it) }
+    : { id: null, x: at.x, y: at.y, w: at.w, ff: S.text.ff, fs: S.text.fs, c: S.color.pen, al: S.text.al, op: 1 };
   runsToDom(txEdEl, it ? it.runs : []);
   for (const e of [txEdEl, txBar, txGrip, txMove]) e.classList.remove('hidden');
   renderTextBar(); styleTextEd();
@@ -5243,7 +5332,7 @@ function styleTextEd() {
   const t = txEd; if (!t) return;
   const z = S.view.z, [sx, sy] = toScreen(t.x, t.y), s = txEdEl.style;
   s.left = sx + 'px'; s.top = sy + 'px'; s.width = t.w * z + 'px'; s.fontSize = t.fs * z + 'px'; s.fontFamily = fontStack(t.ff);
-  s.textAlign = { l: 'left', c: 'center', r: 'right' }[t.al]; s.color = colorOf(t.c);
+  s.textAlign = { l: 'left', c: 'center', r: 'right' }[t.al]; s.color = colorOf(t.c); s.opacity = t.op < 1 ? String(t.op) : '';
   placeTextBar();
 }
 function placeTextBar() {
@@ -5260,7 +5349,7 @@ if (window.visualViewport) window.visualViewport.addEventListener('resize', () =
 function hideTextEd() {
   for (const e of [txEdEl, txBar, txGrip, txMove]) e.classList.add('hidden');
   if (document.activeElement === txEdEl) txEdEl.blur();   // Bildschirmtastatur zu
-  txEdEl.textContent = '';
+  txEdEl.style.opacity = ''; txEdEl.textContent = '';
 }
 function commitText() {
   const t = txEd; if (!t) return;
@@ -5270,6 +5359,7 @@ function commitText() {
   if (!runs.some(r => r.s.trim())) { if (old) commit(S.items.filter(i => i !== old)); return; }   // leer: kein Text
   const it = { ...(old || {}), t: 'x', id: t.id || uid(), x: t.x, y: t.y, w: t.w, ff: t.ff, fs: t.fs, c: t.c, runs };
   if (t.al !== 'l') it.al = t.al; else delete it.al;
+  if (t.op > 0 && t.op < 1) it.op = t.op; else delete it.op;
   it.h = textLayout(it).h;
   if (old && textKey(it) === t.orig) { invalidateBox(itemBox(old)); requestDraw(); return; }   // unverändert: wieder zeigen
   if (old) commit(S.items.map(i => i === old ? it : i)); else commit(appendItems(S.items, [it]));
