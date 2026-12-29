@@ -1,4 +1,8 @@
-# Notizen für das Surface Pro 11 (Version 1.6.6)
+# Notizen für das Surface Pro 11 (Version 1.6.7)
+
+## Neu in 1.6.7: Deckkraft für Geschriebenes nachträglich ändern, iPadOS-Verbesserungen
+- **Deckkraft einer Auswahl ändern:** Mit dem Lasso etwas Geschriebenes (Stift, Textmarker, Formen, Koordinatensysteme oder Text) auswählen und in der Leiste darüber auf **„Deckkraft“** tippen. Daneben öffnet sich ein kleines Fenster mit Prozentanzeige (bei unterschiedlichen Werten „Gemischt“), Schnellwahl (**10, 25, 50, 75, 100 %**), Schieberegler mit Live-Vorschau auf der Seite und **„Standard“** zum Zurücksetzen. Alle Änderungen bis zum Schließen sind ein Schritt beim Rückgängigmachen.
+- **iPadOS:** Folgestriche mit dem Apple Pencil, direkter Tastaturfokus bei Textfeldern und flüssigeres Verschieben.
 
 ## Neu in 1.6.6: Eigene Schriften im Text
 - **Schrift hinzufügen:** In der Leiste über dem Textfeld, im Auswahlfeld der Schrift, ganz unten „Schrift hinzufügen …“. Eine oder mehrere Dateien wählen (.otf, .ttf, .woff, .woff2); die Schrift gilt sofort für den Text und steht danach immer in der Auswahl.
@@ -204,7 +208,7 @@
 | Strichstärke | Punkte in der Leiste; feiner mit dem Schieberegler in den Einstellungen (Regler-Knopf neben den Dicken) |
 | Eigene Farbe | Regenbogen-Punkt neben den Farben: Farbfeld und Farbton ziehen, zuletzt benutzte oder vorgeschlagene Farbe antippen, Farbwert eintippen |
 | Glättung | Regler-Knopf neben den Dicken: Aus, 25, 50 (wie bisher), 75 oder 100 %, Feineinstellung mit dem Regler |
-| Deckkraft | Regler-Knopf neben den Dicken (Stift, Textmarker): Regler „Deckkraft“, gilt für neue Striche |
+| Deckkraft | Regler-Knopf neben den Dicken (Stift, Textmarker): Regler „Deckkraft“, gilt für neue Striche; nachträglich für Ausgewähltes: Lasso → Deckkraft |
 | Lasso, Tape | Je ein eigener Knopf nach Formen. Tasten L, T |
 | Tape | Tape (T), über den Inhalt ziehen; antippen deckt auf oder ab, die Blase daran schaltet genau dieses Tape um oder entfernt es; am Ende halten = gerade; Muster (auch Kätzchen, Hündchen und Teufelchen) über den Regler-Knopf neben den Dicken |
 | Gerader Textmarker | Am Ende kurz halten, oder „Immer gerade“ in den Einstellungen des Textmarkers (Regler-Knopf) |
