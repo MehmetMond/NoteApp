@@ -39,7 +39,7 @@ const S = {
   tool: 'pen', color: { pen: 'ink', hl: '#fdd835', tape: '#8ec5ef' }, size: {}, presets: {}, sizeIdx: {},
   tapePat: 'streifen',  // Muster neuer Tapes
   straight: { hl: false, tape: false },   // Textmarker / Tape immer gerade
-  sel: null, undo: [], redo: [], fingerDraw: false, dark: false,
+  sel: null, undo: [], redo: [], fingerDraw: false, dark: false, pdfDark: true,
   busy: 0, thumbDirty: false,
   shape: 'rect',       // gewählte Form des Formen-Werkzeugs
   snap: false,         // Am Raster ausrichten
@@ -52,6 +52,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('notizen.' + k, JSON.stringify(v)); } catch (e) {} },
 };
 S.dark = store.get('dark', matchMedia('(prefers-color-scheme: dark)').matches);
+S.pdfDark = store.get('pdfDark', true) !== false;
 S.theme = XP_ON && store.get('theme', 'xp') !== 'modern' ? 'xp' : 'modern';   // Aussehen: Windows XP (Vorgabe, wenn XP_ON) oder modern
 S.fingerDraw = store.get('fingerDraw', false);
 S.snap = store.get('snap', false) === true;
@@ -90,6 +91,57 @@ const IOS = /iP(ad|hone|od)/.test(navigator.userAgent) || (navigator.platform ==
 // Der PDF-Export zeichnet immer hell (Papier zum Drucken), auch im Darkmode
 let lightOnly = false;
 const isDark = () => S.dark && !lightOnly;
+const PDF_DARK_FILTER = 'invert(93%) hue-rotate(180deg)';
+const pdfDarkOn = it => !!(it.pdf && (it.dk !== undefined ? it.dk : S.pdfDark));
+const pdfInvert = it => pdfDarkOn(it) && isDark();
+const darkKey = () => S.dark ? (S.pdfDark ? 2 : 1) : 0;
+// Schwarze/sehr dunkle neutrale Farben (z. B. früher im Darkmode auf weißem PDF gezeichnet) auf dunklen PDFs weiß
+// zeichnen, und umgekehrt 'ink' auf hell geschalteten PDFs im Darkmode schwarz – damit Schrift auf PDFs immer lesbar bleibt
+const darkHexCache = new Map();
+function isDarkNeutral(c) {
+  if (typeof c !== 'string' || c[0] !== '#') return false;
+  let r = darkHexCache.get(c); if (r !== undefined) return r;
+  let h = c.slice(1);
+  if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  if (h.length !== 6) { darkHexCache.set(c, false); return false; }
+  const R = parseInt(h.slice(0, 2), 16), G = parseInt(h.slice(2, 4), 16), B = parseInt(h.slice(4, 6), 16);
+  const mx = Math.max(R, G, B), mn = Math.min(R, G, B);
+  r = Number.isFinite(R) && Number.isFinite(G) && Number.isFinite(B) && mx <= 85 && (mx - mn) <= 30;
+  darkHexCache.set(c, r); return r;
+}
+const pdfListCache = new WeakMap();
+let colorItems = null;
+function pdfsOf(list = colorItems || S.items) {
+  if (!list) return [];
+  let ps = pdfListCache.get(list);
+  if (!ps) { ps = list.filter(it => it.t === 'i' && it.pdf); pdfListCache.set(list, ps); }
+  return ps;
+}
+function pdfAtPt(x, y, list) {
+  const ps = pdfsOf(list);
+  for (let i = ps.length - 1; i >= 0; i--) {
+    const p = ps[i];
+    if (x >= p.x && x <= p.x + p.w && y >= p.y && y <= p.y + p.h) return p;
+  }
+  return null;
+}
+function colorAt(c, x, y, list) {
+  if (isDark() && (c === 'ink' || isDarkNeutral(c))) {
+    const p = pdfAtPt(x, y, list);
+    if (p) {
+      if (pdfInvert(p)) { if (isDarkNeutral(c)) return '#f1f1f1'; }
+      else if (c === 'ink') return '#1b1b1d';
+    }
+  }
+  return colorOf(c);
+}
+function itemColor(it, c = it.c) {
+  if (!isDark() || it.hl || it.tp || it.nt) return colorOf(c);
+  if (c !== 'ink' && !isDarkNeutral(c)) return colorOf(c);
+  if (!pdfsOf().length) return colorOf(c);
+  const b = itemBox(it);
+  return colorAt(c, (b[0] + b[2]) / 2, (b[1] + b[3]) / 2);
+}
 function colorOf(c) { return c === 'ink' ? (isDark() ? '#f1f1f1' : '#1b1b1d') : c; }
 function paperColor() { return isDark() ? '#1c1d20' : '#fcfcfa'; }
 function patternColor() { return isDark() ? '#43464c' : '#c9c9c4'; }
@@ -358,6 +410,16 @@ function evictFull() {
 }
 function releaseImages() { for (const e of IM.values()) { e.low && e.low.close(); e.full && e.full.close(); } IM.clear(); }
 function invalidateImage(id) { for (const it of S.items) if (it.t === 'i' && it.img === id) invalidateBox(itemBox(it)); }
+function drawImageWithFilter(ctx, bmp, it) {
+  ctx.imageSmoothingQuality = 'high';
+  if (pdfInvert(it)) {
+    const prev = ctx.filter;
+    ctx.filter = prev && prev !== 'none' ? prev + ' ' + PDF_DARK_FILTER : PDF_DARK_FILTER;
+    ctx.drawImage(bmp, it.x, it.y, it.w, it.h);
+    ctx.filter = prev || 'none';
+  } else ctx.drawImage(bmp, it.x, it.y, it.w, it.h);
+  ctx.imageSmoothingQuality = 'low';
+}
 function drawImageItem(ctx, it, devScale, quality = true) {
   const e = imgEntry(it.img); e.used = frameNo;
   const devW = it.w * devScale;
@@ -365,7 +427,7 @@ function drawImageItem(ctx, it, devScale, quality = true) {
   if (e.low && (!quality || devW <= e.low.width * 1.3)) bmp = e.low;
   else { wantFull(it.img, e); bmp = e.full || e.low; }
   // danach wieder die übliche Glättung: sonst zeichnete die Kachel (auch später, aus dem Vorrat) alles Weitere mit 'high', langsamer
-  if (bmp) { ctx.imageSmoothingQuality = 'high'; ctx.drawImage(bmp, it.x, it.y, it.w, it.h); ctx.imageSmoothingQuality = 'low'; return; }
+  if (bmp) { drawImageWithFilter(ctx, bmp, it); return; }
   ctx.fillStyle = 'rgba(128,128,128,.15)'; ctx.fillRect(it.x, it.y, it.w, it.h);
   if (e.state === 'error' || e.state === 'missing') {
     ctx.strokeStyle = 'rgba(128,128,128,.6)'; ctx.lineWidth = 2 / devScale;
@@ -645,7 +707,7 @@ function withAlpha(it, a) {   // a: 0.1..1 oder null (= Standard)
 // Ein Strich mit seinem Pfad: Kacheln, Formvorschau und Vorschaubilder zeichnen alle genau so. Der ganze Strich ist ein
 // Pfad: wo er sich selbst überlappt, wird er mit Deckkraft nicht dunkler
 function fillStroke(ctx, s, P) {
-  ctx.fillStyle = colorOf(s.c);
+  ctx.fillStyle = itemColor(s);
   const a = strokeAlpha(s); if (a < 1) ctx.globalAlpha = a;
   if (s.hl && !isDark()) ctx.globalCompositeOperation = 'multiply';
   paintPath(ctx, P, s.w, s.hl);
@@ -676,8 +738,8 @@ function fillGeo(s) {
 function fillShape(ctx, s) {
   const g = fillGeo(s), al = strokeAlpha(s);
   ctx.save();
-  if (s.fs === 'solid') { ctx.globalAlpha = FILL_A * al; ctx.fillStyle = colorOf(s.c); ctx.fill(g.P); }
-  else if (g.H) { ctx.clip(g.P); ctx.globalAlpha = 0.8 * al; ctx.strokeStyle = colorOf(s.c); ctx.lineWidth = Math.max(0.8, s.w * 0.45); ctx.lineCap = 'round'; ctx.stroke(g.H); }
+  if (s.fs === 'solid') { ctx.globalAlpha = FILL_A * al; ctx.fillStyle = itemColor(s); ctx.fill(g.P); }
+  else if (g.H) { ctx.clip(g.P); ctx.globalAlpha = 0.8 * al; ctx.strokeStyle = itemColor(s); ctx.lineWidth = Math.max(0.8, s.w * 0.45); ctx.lineCap = 'round'; ctx.stroke(g.H); }
   ctx.restore();
 }
 const shapeDraw = (ctx, s, P) => { if (s.fs) fillShape(ctx, s); fillStroke(ctx, s, P); };
@@ -737,7 +799,7 @@ function drawText(ctx, it) {
   if (it.op > 0 && it.op < 1) ctx.globalAlpha = it.op;
   for (const ln of L.lines) for (const f of ln.frags) {
     const x = it.x + ln.dx + f.x, y = it.y + ln.base;
-    ctx.fillStyle = colorOf(f.r.c || it.c);
+    ctx.fillStyle = itemColor(it, f.r.c || it.c);
     if (!/^ +$/.test(f.t)) { ctx.font = textFontStr(it, f.r); ctx.fillText(f.t, x, y); }
     if (f.r.u) ctx.fillRect(x, y + it.fs * 0.12, f.w, th);
     if (f.r.k) ctx.fillRect(x, y - it.fs * 0.28, f.w, th);
@@ -1498,7 +1560,7 @@ function draw() {
     // Beim Öffnen alles sofort zeichnen, beim Verschieben/Zoomen nur wenige ms pro Bild (Rest folgt)
     const first = have === 0 && fallbackL == null;
     // mitten im Zoomen (Stufe passt nicht): Kacheln der alten Stufe würden gleich verworfen; die Ränder zeigt die Übersicht
-    const zooming = (gesture || wheelT) && S.view.z !== L, ovOk = !!ov && ov.note === S.note && ov.items === S.items && ov.dark === S.dark;
+    const zooming = (gesture || wheelT) && S.view.z !== L, ovOk = !!ov && ov.note === S.note && ov.items === S.items && ov.dark === darkKey();
     const t0 = performance.now(), budget = first ? 250 : (IOS && (gesture || coastId) ? 3.5 : 7);
     const maxN = first ? Infinity : zooming ? (ovOk ? 0 : 1) : ((gesture || coastId) ? (IOS ? 1 : 3) : wheelT ? 3 : 8);
     let done = 0;
@@ -1566,13 +1628,13 @@ function schedulePrefetch() {
 const OV_PX = 3e6, OV_DIM = 8192;
 let ov = null, ovT = 0, ovWait = false;   // ov: { c, box, s, items, note, dark }; ovWait: wartet auf kleine Bildfassungen
 function overviewCheck() {
-  if (!S.note || ovT || ovWait || (ov && ov.note === S.note && ov.items === S.items && ov.dark === S.dark)) return;
+  if (!S.note || ovT || ovWait || (ov && ov.note === S.note && ov.items === S.items && ov.dark === darkKey())) return;
   const same = ov && ov.note === S.note;
   ovT = setTimeout(() => { ovT = 0; idle(buildOverview, { timeout: 4000 }); }, same ? 1200 : 300);
 }
 function dropOverview() { if (ov) { ov.c.width = ov.c.height = 0; ov = null; } clearTimeout(ovT); ovT = 0; }
 function buildOverview(dl) {
-  const items = S.items, note = S.note, dark = S.dark;
+  const items = S.items, note = S.note, dark = darkKey();
   if (!note) return;
   if (gesture || action) { overviewCheck(); return; }
   // Erst wenn von allen Bildern die kleine Fassung da ist. Beim Öffnen sind nur die sichtbaren geladen: die übrigen kamen
@@ -1610,7 +1672,7 @@ function buildOverview(dl) {
   const ctx = c.getContext('2d'); ctx.setTransform(s, 0, 0, s, -box[0] * s, -box[1] * s);
   const order = paintOrder(items); let k = 0;
   const step = d => {
-    if (S.items !== items || S.note !== note || S.dark !== dark) { c.width = c.height = 0; overviewCheck(); return; }   // inzwischen geändert
+    if (S.items !== items || S.note !== note || darkKey() !== dark) { c.width = c.height = 0; overviewCheck(); return; }   // inzwischen geändert
     do { for (let n = 0; n < 150 && k < order.length; n++) put(ctx, order[k++], s); } while (k < order.length && d.timeRemaining() > 3);
     if (k < order.length) { idle(step, { timeout: 2000 }); return; }
     if (ov) ov.c.width = ov.c.height = 0;
@@ -1620,7 +1682,7 @@ function buildOverview(dl) {
 }
 // unter die Kacheln der Ansicht (r: Bereich von cvMain wie bei drawLevel)
 function drawOverview(ctx, r) {
-  if (!ov || ov.note !== S.note || ov.dark !== S.dark) return;
+  if (!ov || ov.note !== S.note || ov.dark !== darkKey()) return;
   const z = S.view.z * DPR, x = ov.box[0] * z + r.txD, y = ov.box[1] * z + r.tyD, w = (ov.box[2] - ov.box[0]) * z, h = (ov.box[3] - ov.box[1]) * z;
   if (x > r.x1 || y > r.y1 || x + w < 0 || y + h < 0) return;
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(ov.c, x, y, w, h);
@@ -1707,7 +1769,7 @@ function drawLive() {
     const pts = a.straight ? straightPts(a) : a.pts;
     if (a.tape) { markPts(pts, a.w * 1.5); drawTape(ctxLive, { pts, w: a.w, c: a.c, tp: a.tp, live: true }, k); }
     else if (a.hl) { const R = hlLive(ctxLive, { pts, w: a.w, c: a.c, cut: a.cut }, k, ox, oy); if (R) liveMarkDev(R[0], R[1], R[2], R[3]); }
-    else { markPts(pts, a.w); ctxLive.fillStyle = colorOf(a.c); ctxLive.fill(buildPath(pts, a.w, false)); }
+    else { markPts(pts, a.w); ctxLive.fillStyle = colorAt(a.c, pts[0], pts[1]); ctxLive.fill(buildPath(pts, a.w, false)); }
     return;
   }
   liveClear();
@@ -1792,6 +1854,7 @@ function resize() {
   const ms = cvMain.style; ms.left = ms.top = -PADC + 'px'; ms.width = VW + 2 * PADC + 'px'; ms.height = VH + 2 * PADC + 'px';
   if (oldDPR !== DPR) { clearTiles(); patCache.clear(); }
   if (ncCur) { drawNoteInk(); placeNoteCard(); } else closeMenus();
+  for (const pc of pinCards.values()) { placePinCard(pc); renderPinInk(pc); }
   if (txEd) styleTextEd();   // Text bleibt offen (Bildschirmtastatur)   // offene Erklärung: bleibt (Bildschirmtastatur), Schreibfläche passt sich an
   fitBar();
   if (S.note) { S.view.tx = snap(S.view.tx); S.view.ty = snap(S.view.ty); draw(); drawLive(); }
@@ -1839,7 +1902,7 @@ function setView(tx, ty, z, settle) {
     const a = action; a.noComposite = true; liveClear(); a.drawn = 0;
     if (a.redraw) { a.tapeT0 = null; requestLive(); }
     else if (a.hlInc) { a.hlB = null; if (a.hl) a.cut = hlCutPage(strokeAlpha(a)); hlLivePage(a); }
-    else { liveWorld(); ctxLive.fillStyle = colorOf(a.c); livePiece(a); }
+    else { liveWorld(); ctxLive.fillStyle = colorAt(a.c, a.pts[0], a.pts[1]); livePiece(a); }
   }
   if (settle) settleZoom();
   else if (z / S.level < 0.6 || z / S.level > 1.8) switchLevel(z);
@@ -1886,6 +1949,7 @@ function setItems(next, inval = true) {
   }
   S.items = next;
   if (changed) repaintItems(changed);   // mit der neuen Liste: wo etwas weg ist, kommt, oder sich ändert
+  syncPinCards();
 }
 // Kacheln dort neu, wo diese Dinge liegen oder lagen: nur Streifen (repaintStrips) statt ganzer Kacheln; ganze Kacheln wie
 // bisher mitten im Zoomen, bei verdeckten Cornell-Notizen und für Erklärungen (ihr „i“ ragt über den Kasten)
@@ -1917,6 +1981,7 @@ function commit(next, inval = true, sheets) {
 function setSheets(n) { if (!S.note || !S.note.paper || !n || sheetCount() === n) return; S.note.paper.n = n; clearTiles(); }
 function stepHistory(from, to) {
   if (ncCur) closeMenus();   // offene Erklärung erst speichern
+  flushPinCards();
   if (txEd) commitText();   // offener Text ebenso
   cancelAction(); if (!from.length) return;
   if (S.items.sheets === undefined) S.items.sheets = sheetCount();
@@ -2022,9 +2087,10 @@ function setSel(ids, auto = false) {   // auto: eben gezeichnet (nur im Formen-W
 // was Auswahlleiste, Formen-Fenster und Griffe über die Auswahl wissen müssen: einmal je Auswahl und Stand der Seite
 // (draw() führt die Leiste in jedem Bild nach, beim Verschieben und Zoomen)
 function selFacts() {
-  const s = S.sel; if (s.facts && s.facts.items === S.items) return s.facts;
+  const s = S.sel; if (s.facts && s.facts.items === S.items && s.facts.dk === darkKey()) return s.facts;
   const sel = S.items.filter(it => s.ids.has(it.id));
-  return s.facts = { items: S.items, sel, strokes: sel.some(it => it.t === 's'), alpha: sel.some(alphaEditable), note: sel.some(it => !it.tp), graph: selGraph() };
+  const pdfs = sel.filter(it => it.t === 'i' && it.pdf);
+  return s.facts = { items: S.items, dk: darkKey(), sel, strokes: sel.some(it => it.t === 's'), alpha: sel.some(alphaEditable), note: sel.some(it => !it.tp), graph: selGraph(), pdfs };
 }
 function clearSel() {
   if (action && (action.kind === 'move' || action.kind === 'scale' || action.kind === 'bend')) cancelAction();
@@ -2039,6 +2105,12 @@ function placeSelbar() {
   for (const id of ['#sColor', '#sSize', '#sSave']) $(id).classList.toggle('hidden', !f.strokes);
   $('#sAlpha').classList.toggle('hidden', !f.alpha);
   $('#sGraph').classList.toggle('hidden', !f.graph);
+  const pb = $('#sPdfDark');
+  pb.classList.toggle('hidden', !f.pdfs.length);
+  if (f.pdfs.length) {
+    const on = f.pdfs.every(pdfDarkOn), off = f.pdfs.every(it => !pdfDarkOn(it));
+    pb.textContent = 'Darkmode: ' + (on ? 'an' : off ? 'aus' : 'gemischt');
+  }
   $('#sNote').classList.toggle('hidden', !f.note);
   const appear = bar.classList.contains('hidden');   // nur beim Erscheinen aufploppen, nicht bei jedem Nachführen
   bar.classList.remove('hidden');
@@ -3113,7 +3185,7 @@ function startAction(e) {
     liveClear(); liveStyle(tape ? null : action);
     if (tape || action.straight) { action.redraw = true; requestLive(); }
     else if (hl) { action.hlInc = true; hlLivePage(action); }   // Textmarker: Stück für Stück mit flachen Enden (hlLive)
-    else { liveWorld(); ctxLive.fillStyle = colorOf(action.c); livePiece(action); }
+    else { liveWorld(); ctxLive.fillStyle = colorAt(action.c, wx, wy); livePiece(action); }
     if (hl || tape) armHold(action);
   } else if (tool === 'shape') {
     if (S.sel) {   // die eben gezeichnete Form: Punkt zum Biegen; sonst entsteht eine neue (auch an ihrer Ecke)
@@ -4250,6 +4322,7 @@ function applyDark() {
   $('meta[name=theme-color]').content = S.dark ? '#151618' : '#f2f2ef';   // Statusleiste auf dem iPad
   $('#hDark span').textContent = S.dark ? 'Hellmodus' : 'Darkmode';
   patCache.clear(); clearTiles(); renderColors();
+  for (const pc of pinCards.values()) renderPinInk(pc);
   if (S.note) { draw(); drawLive(); }
 }
 function toggleDark() { S.dark = !S.dark; store.set('dark', S.dark); applyDark(); }
@@ -4331,6 +4404,7 @@ $$('#bgMenu [data-bg]').forEach(b => b.onclick = () => { S.note.bg = b.dataset.b
 $('#bSheet').onclick = addSheet;
 $('#bMore').onclick = () => {
   $('#mFit').textContent = paperSize() ? 'Ganzes Blatt anzeigen' : 'Alles anzeigen'; $('#mFinger').textContent = 'Mit dem Finger zeichnen: ' + (S.fingerDraw ? 'an' : 'aus');
+  $('#mPdfDark').textContent = 'PDFs im Darkmode: ' + (S.pdfDark ? 'an' : 'aus');
   $('#mFull').textContent = document.fullscreenElement ? 'Vollbild beenden' : 'Vollbild';
   $('#mTheme').textContent = 'Aussehen: ' + (S.theme === 'xp' ? 'modern' : 'Windows XP');
   openMenu($('#moreMenu'), $('#bMore'));
@@ -4346,10 +4420,15 @@ $('#mFull').onclick = () => { closeMenus(); toggleFullscreen(); };
 // Esc beendet das Vollbild, wenn nichts anderes offen ist (der Browser macht das selbst, das Windows-Programm nicht)
 const escFullscreen = () => { if (document.fullscreenElement && !$$('.menu').some(isOpen) && !S.sel) { document.exitFullscreen().catch(() => {}); return true; } return false; };
 $('#mFinger').onclick = () => { S.fingerDraw = !S.fingerDraw; store.set('fingerDraw', S.fingerDraw); liveVis(); closeMenus(); toast(S.fingerDraw ? 'Ein Finger zeichnet jetzt, zwei Finger verschieben und zoomen' : 'Finger verschieben und zoomen nur noch', 2600); };
+$('#mPdfDark').onclick = () => {
+  S.pdfDark = !S.pdfDark; store.set('pdfDark', S.pdfDark);
+  clearTiles(); if (S.note) { S.thumbDirty = true; draw(); drawLive(); }
+  closeMenus(); toast(S.pdfDark ? 'PDFs im Darkmode: dunkel' : 'PDFs im Darkmode: hell', 2000);
+};
 $('#mFit').onclick = () => { closeMenus(); fitAll(); };
 $('#mPng').onclick = () => { closeMenus(); exportPNG(); };
 $('#mPdf').onclick = () => { closeMenus(); exportPDF(); };
-$('#mClear').onclick = async () => { closeMenus(); if (S.items.length && await askYes('Alles auf dieser Seite löschen? (Rückgängig ist möglich)')) { clearSel(); commit([]); } };
+$('#mClear').onclick = async () => { closeMenus(); if (S.items.length && await askYes('Alles auf dieser Seite löschen? (Rückgängig ist möglich)')) { clearPinCards(); clearSel(); commit([]); } };
 
 $('#sDel').onclick = () => { if (!S.sel) return; const ids = S.sel.ids; clearSel(); commit(S.items.filter(it => !ids.has(it.id))); };
 $('#sDup').onclick = () => {
@@ -4368,6 +4447,14 @@ $('#sDup').onclick = () => {
   setSel(ids);
 };
 $('#sSave').onclick = saveCustomShape;
+$('#sPdfDark').onclick = () => {
+  if (!S.sel) return;
+  const f = selFacts(); if (!f.pdfs.length) return;
+  const next = !f.pdfs.every(pdfDarkOn);
+  commit(S.items.map(it => (S.sel.ids.has(it.id) && it.t === 'i' && it.pdf) ? { ...it, dk: next } : it));
+  refreshSel();
+  if (!S.dark) toast('PDF-Darkmode für Auswahl: ' + (next ? 'an' : 'aus') + ' (wirkt im Darkmode)', 2400);
+};
 // Farbe übernehmen: mit der Deckkraft von Stift bzw. Textmarker
 $('#sColor').onclick = () => {
   if (!S.sel) return;
@@ -4765,13 +4852,19 @@ const dropNote = id => S.items.filter(x => x.id !== id).map(x => x.on === id ? (
 // Bilder einer Erklärung (ids, in ihrer Reihenfolge): früher genau eines (nt.img), jetzt eine Liste (nt.imgs)
 const noteImgs = nt => nt.imgs ? nt.imgs.slice() : nt.img ? [nt.img] : [];
 // id: vorhandene Markierung; ids: neu zu markieren; box: wo sie liegt (Welt), die Karte kommt darunter oder darüber
-function openNoteCard(id, ids, box) {
+function openNoteCard(id, ids, box, forceEdit = false) {
+  if (id && !forceEdit && pinCards.has(id)) {   // schon angeheftet: nach vorn holen und kurz hervorheben
+    const pc = pinCards.get(id);
+    pinLayer.appendChild(pc.el); placePinCard(pc);
+    if (!reduceMotion()) pc.el.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.03)' }, { transform: 'scale(1)' }], { duration: 220, easing: 'ease-out' });
+    return;
+  }
   closeMenus(); clearSel();
   const it = id ? noteOf(id) : null; if (id && !it) return;
   const nt = it ? it.nt : { text: '', imgs: [], ink: [] }, imgs = noteImgs(nt);
   // orig so, wie syncNoteCard schreibt: eine ältere Erklärung (nt.img) öffnen und schließen ist kein Schritt
   ncCur = { id: it ? it.id : null, ids: it ? null : ids, box, nt: { text: nt.text || '', imgs, ink: (nt.ink || []).map(s => ({ ...s })) },
-    orig: it ? JSON.stringify({ text: nt.text || '', imgs, ink: nt.ink || [] }) : null, pics: new Map() };
+    orig: it ? JSON.stringify({ text: nt.text || '', imgs, ink: nt.ink || [] }) : null, pics: new Map(), pos: null };
   const m = $('#noteCard'); m.classList.remove('big', 'glance'); ncDraw = null; liveInkClear(); ncResetView();
   ncPal.getAnimations().forEach(a => a.cancel()); delete ncPal.dataset.closing; ncPal.classList.add('hidden'); ncToolBtn();
   $('#ncText').value = ncCur.nt.text;
@@ -4816,8 +4909,17 @@ function hideDim() {
 function fitNoteText() { const ta = $('#ncText'); ta.style.height = ''; ta.style.height = clamp(ta.scrollHeight + 2, 58, 180) + 'px'; }
 function placeNoteCard() {
   const m = $('#noteCard'), c = ncCur; if (!c || !c.box) return;
-  const top = barBottom() + 8; m.style.maxHeight = Math.max(160, innerHeight - top - 8) + 'px';   // passt immer ganz hinein
-  const [x0, y0] = toScreen(c.box[0], c.box[1]), [, y1] = toScreen(c.box[2], c.box[3]), w = m.offsetWidth, h = m.offsetHeight;
+  const top = barBottom() + 8, big = m.classList.contains('big');
+  m.style.maxHeight = Math.max(160, innerHeight - top - 8) + 'px';   // passt immer ganz hinein
+  const w = m.offsetWidth, h = m.offsetHeight;
+  if (c.pos) {
+    const x = clamp(c.pos.x, 8, Math.max(8, innerWidth - w - 8));
+    const y = clamp(c.pos.y, top, Math.max(top, innerHeight - Math.min(h, 80) - 8));
+    if (!big) { c.pos.x = x; c.pos.y = y; }
+    m.style.left = x + 'px'; m.style.top = y + 'px';
+    return;
+  }
+  const [x0, y0] = toScreen(c.box[0], c.box[1]), [, y1] = toScreen(c.box[2], c.box[3]);
   let y = y1 + 12;
   if (y + h > innerHeight - 8) y = y0 - 12 - h;          // passt nicht darunter: darüber
   if (y < top) y = clamp(innerHeight - h - 8, top, innerHeight);
@@ -4942,11 +5044,12 @@ function ncZoomAt(cx, cy, z) {   // (cx, cy): CSS-Pixel in der Fläche, der Punk
 }
 let ncDrawQ = false;
 function requestNcDraw() { if (!ncDrawQ) { ncDrawQ = true; requestAnimationFrame(() => { ncDrawQ = false; drawNoteInk(); }); } }
-function inkScale(W, H) {
+function inkScaleFor(list, W, H) {
   let mx = 0, my = 0;
-  for (const s of ncCur ? ncCur.nt.ink : []) for (let i = 0; i < s.pts.length; i += 3) { mx = Math.max(mx, s.pts[i] + s.w + 8); my = Math.max(my, s.pts[i + 1] + s.w + 8); }   // mit etwas Rand
+  for (const s of list || []) for (let i = 0; i < s.pts.length; i += 3) { mx = Math.max(mx, s.pts[i] + s.w + 8); my = Math.max(my, s.pts[i + 1] + s.w + 8); }   // mit etwas Rand
   return Math.min(1, W / Math.max(1, mx), H / Math.max(1, my));
 }
+function inkScale(W, H) { return inkScaleFor(ncCur ? ncCur.nt.ink : [], W, H); }
 // zu sehen: nicht auf einem aufgedeckten Tape geschrieben
 function inkShown(list) { const open = new Set(list.filter(x => x.tp && !covered(x)).map(x => x.id)); return st => !st.on || !open.has(st.on); }
 function paintInk(g, st, s) {
@@ -4954,12 +5057,7 @@ function paintInk(g, st, s) {
   let P = inkPaths.get(st); if (!P) inkPaths.set(st, P = buildPath(Float32Array.from(st.pts), st.w, !!st.hl));
   fillStroke(g, st, P);
 }
-function drawNoteInk() {
-  const W = ncInk.clientWidth || 296, H = ncInk.clientHeight || 140, w = Math.round(W * DPR), h = Math.round(H * DPR);
-  for (const c of [ncInk, ncLive]) if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-  if (!ncDraw) ncInkS = inkScale(W, H);   // während eines Strichs (oder beim Radieren) bleibt der Maßstab
-  ncClampView();
-  const g = ncBase, s = ncS(), ox = ncView.x, oy = ncView.y, list = ncCur ? ncCur.nt.ink : [];
+function paintInkSurface(g, w, h, list, s, ox, oy) {
   g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1;
   g.fillStyle = paperColor(); g.fillRect(0, 0, w, h);
   if (S.note) { let sp = (S.note.bg === 'lines' ? 34 : 28) * s; while (sp < 14) sp *= 2; fillPattern(g, s, (sp / 2 + ox) * DPR, (sp / 2 + oy) * DPR, w, h); }   // Muster wie auf der Seite, nicht am Rand angeschnitten, zieht mit
@@ -4969,6 +5067,14 @@ function drawNoteInk() {
   for (const st of list) if (st.pts.length && !st.tp && !st.on && !st.hl) paintInk(g, st, s);   // Schrift
   for (const t of list) if (t.tp && t.pts.length) { paintInk(g, t, s); for (const st of list) if (st.on === t.id && st.pts.length && vis(st)) paintInk(g, st, s); }   // Tapes immer oben, mit dem, was darauf steht
   g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+}
+function drawNoteInk() {
+  const W = ncInk.clientWidth || 296, H = ncInk.clientHeight || 140, w = Math.round(W * DPR), h = Math.round(H * DPR);
+  for (const c of [ncInk, ncLive]) if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  if (!ncDraw) ncInkS = inkScale(W, H);   // während eines Strichs (oder beim Radieren) bleibt der Maßstab
+  ncClampView();
+  const list = ncCur ? ncCur.nt.ink : [];
+  paintInkSurface(ncBase, w, h, list, ncS(), ncView.x, ncView.y);
   $('#noteCard').classList.toggle('inked', list.length > 0 || !!(ncDraw && !ncDraw.erase));
 }
 function liveInkClear() { ncLiveCtx.setTransform(1, 0, 0, 1, 0, 0); ncLiveCtx.clearRect(0, 0, ncLive.width, ncLive.height); ncLive.style.opacity = ''; ncLive.style.mixBlendMode = ''; }
@@ -5202,7 +5308,247 @@ let ncPalm = false;
 $('#noteCard').addEventListener('pointerdown', e => { ncPalm = e.pointerType === 'touch' && performance.now() < penActiveUntil; }, true);
 $('#noteCard').addEventListener('click', e => { if (ncPalm && e.target.closest('button,img')) { e.preventDefault(); e.stopPropagation(); } }, true);
 $('#ncText').addEventListener('input', fitNoteText);
+/* ---------- Angeheftete Notiz-Popups (#pinLayer, mehrere gleichzeitig) ----------
+   Jede angeheftete Notiz ist ein eigenes schwebendes Fenster im #pinLayer (z-index 15, über der Seite und unter Menüs):
+   frei verschiebbar, an der Ecke größenveränderbar, Bilder zum Vergrößern/Minimieren (Größe & Position bleiben erhalten),
+   Text direkt bearbeitbar, Skizzen als Vorschau; der Vergrößern-Knopf öffnet die vollständige Bearbeitung in Glance. */
+const pinLayer = $('#pinLayer'), pinCards = new Map();   // markId -> { id, el, imgBox, ta, inkWrap, inkCv, pics, pos, size, ntRef }
+function pinCurrentNote(pos) {
+  const c = ncCur; if (!c) return null;
+  syncNoteCard(false);
+  if (!c.id) { toast('Erst Text, Bild oder Skizze eingeben, dann anheften', 2200); return null; }
+  const id = c.id, m = $('#noteCard'), r = m.getBoundingClientRect();
+  const at = pos || { x: r.left, y: r.top };
+  saveNoteCard();
+  (popAnims.get(m) || []).forEach(a => a.cancel()); popAnims.delete(m); delete m.dataset.closing;
+  m.classList.add('hidden'); hideDim();
+  return spawnPinCard(id, at);
+}
+function placePinCard(pc) {
+  const m = pc.el, top = barBottom() + 8, big = m.classList.contains('big');
+  if (pc.size && !big) {
+    m.style.width = clamp(pc.size.w, 220, Math.max(220, innerWidth - 16)) + 'px';
+    m.style.maxHeight = clamp(pc.size.h, 140, Math.max(140, innerHeight - top - 8)) + 'px';
+  } else {
+    m.style.width = '';
+    m.style.maxHeight = Math.max(160, innerHeight - top - 8) + 'px';
+  }
+  const w = m.offsetWidth, h = m.offsetHeight;
+  const x = clamp(pc.pos.x, 8, Math.max(8, innerWidth - w - 8));
+  const y = clamp(pc.pos.y, top, Math.max(top, innerHeight - Math.min(h, 80) - 8));
+  if (!big) { pc.pos.x = x; pc.pos.y = y; }
+  m.style.left = x + 'px'; m.style.top = y + 'px';
+}
+function fitPinText(ta) { ta.style.height = ''; ta.style.height = clamp(ta.scrollHeight + 2, 38, 160) + 'px'; }
+function savePinText(pc) {
+  const it = noteOf(pc.id); if (!it) return;
+  const val = pc.ta.value.trim();
+  if (val === (it.nt.text || '')) return;
+  const nt = { text: val, imgs: noteImgs(it.nt), ink: (it.nt.ink || []).slice() };
+  if (!nt.text && !nt.imgs.length && !nt.ink.length) { removePinCard(pc.id); commit(dropNote(pc.id)); return; }
+  commit(S.items.map(x => x.id === pc.id ? { ...x, nt } : x));
+  pc.ntRef = noteOf(pc.id)?.nt || nt;
+}
+function renderPinInk(pc) {
+  const it = noteOf(pc.id), list = (it && it.nt.ink) || [];
+  pc.inkWrap.classList.toggle('hidden', !list.length);
+  if (!list.length) return;
+  const cv = pc.inkCv, W = cv.clientWidth || 296, H = cv.clientHeight || 120, w = Math.round(W * DPR), h = Math.round(H * DPR);
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  const g = cv.getContext('2d', { alpha: false }), s = inkScaleFor(list, W, H);
+  paintInkSurface(g, w, h, list, s, 0, 0);
+}
+function pinPicSrc(pc, p, full) {
+  const r = p.rec, blob = full || !r.low ? r.blob : r.low; if (p.blob === blob) return;
+  const im = p.el.firstChild;
+  if (r.w && r.h) { p.el.style.setProperty('--r', r.w / r.h); p.el.style.setProperty('--w', r.w + 'px'); }
+  else im.onload = () => { if (im.naturalWidth && pinCards.get(pc.id) === pc) { p.el.style.setProperty('--r', im.naturalWidth / im.naturalHeight); placePinCard(pc); } };
+  if (p.url) URL.revokeObjectURL(p.url);
+  p.blob = blob; p.url = URL.createObjectURL(blob); im.src = p.url;
+}
+async function loadPinPics(pc) {
+  pc.picsLoading = true;
+  const todo = [...pc.pics].filter(([, p]) => !p.rec), recs = await Promise.all(todo.map(([id]) => dbImageGet(id).catch(() => null)));
+  pc.picsLoading = false;
+  if (pinCards.get(pc.id) !== pc) return;
+  todo.forEach(([, p], k) => { p.rec = recs[k] && recs[k].blob ? recs[k] : { missing: true }; });
+  renderPinImgs(pc);
+}
+function renderPinImgs(pc, focus) {
+  const it = noteOf(pc.id); if (!it) return;
+  const ids = noteImgs(it.nt), box = pc.imgBox, full = pc.el.classList.contains('big') || pc.el.classList.contains('sized');
+  for (const [id, p] of pc.pics) if (!ids.includes(id)) { if (p.url) URL.revokeObjectURL(p.url); pc.pics.delete(id); }
+  let wait = false, shown = 0;
+  const els = ids.map((id, i) => {
+    let p = pc.pics.get(id); if (!p) pc.pics.set(id, p = { rec: null });
+    if (!p.el) {
+      p.el = document.createElement('div'); p.el.className = 'ncim'; p.el.dataset.id = id; p.el.setAttribute('role', 'listitem');
+      p.el.innerHTML = '<img alt="" draggable="false" title="Antippen: groß / klein">';
+    }
+    p.el.firstChild.alt = 'Bild' + (ids.length > 1 ? ' ' + (i + 1) : '') + ' der Notiz';
+    if (!p.rec) wait = true; else if (!p.rec.missing) { pinPicSrc(pc, p, full); shown++; }
+    p.el.classList.toggle('wait', !p.rec || !!p.rec.missing);
+    return p.el;
+  });
+  els.forEach((el, i) => { if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null); });
+  while (box.children.length > els.length) box.lastChild.remove();
+  box.classList.toggle('hidden', !shown); box.classList.toggle('many', shown > 1);
+  placePinCard(pc);
+  const f = focus && pc.pics.get(focus); if (f && f.rec) box.scrollLeft = f.el.offsetLeft + f.el.offsetWidth / 2 - box.clientWidth / 2;
+  if (wait && !pc.picsLoading) loadPinPics(pc);
+}
+function refreshPinCard(pc) {
+  const it = noteOf(pc.id); if (!it) { removePinCard(pc.id); return; }
+  pc.ntRef = it.nt;
+  const txt = it.nt.text || '';
+  if (document.activeElement !== pc.ta) { pc.ta.value = txt; }
+  pc.ta.classList.toggle('hidden', !txt && document.activeElement !== pc.ta);
+  if (txt) fitPinText(pc.ta);
+  renderPinImgs(pc);
+  renderPinInk(pc);
+}
+function spawnPinCard(id, pos) {
+  const it = noteOf(id); if (!it) return null;
+  if (pinCards.has(id)) {
+    const pc = pinCards.get(id); pc.pos = { ...pos };
+    pinLayer.appendChild(pc.el); refreshPinCard(pc); return pc;
+  }
+  const el = document.createElement('div');
+  el.className = 'pinCard'; el.dataset.id = id; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Angeheftete Notiz');
+  el.innerHTML =
+    '<div class="nchead"><span class="ncgrip" title="Ziehen zum Verschieben" aria-hidden="true"><i></i></span>' +
+    '<button class="pinedit" title="Vollständig bearbeiten / vergrößern" aria-label="Vollständig bearbeiten"><svg class="i"><use href="#ic-grow"/></svg></button>' +
+    '<button class="pinbtn on" title="Lösen: zurück als normale Notizkarte" aria-label="Notiz lösen" aria-pressed="true"><svg class="i"><use href="#ic-pin"/></svg></button>' +
+    '<button class="pinclose" title="Popup schließen" aria-label="Popup schließen"><svg class="i"><use href="#ic-x"/></svg></button></div>' +
+    '<div class="ncbody"><div class="ncimgbox hidden" role="list" aria-label="Bilder der Notiz"></div>' +
+    '<textarea class="pcta hidden" rows="1" spellcheck="false" aria-label="Text der Notiz"></textarea>' +
+    '<div class="pcink hidden" title="Antippen zum Bearbeiten der Skizze"><canvas></canvas></div></div>' +
+    '<div class="ncresize" title="Größe ändern" aria-hidden="true"></div>';
+  const pc = {
+    id, el, head: el.firstChild, imgBox: el.querySelector('.ncimgbox'), ta: el.querySelector('.pcta'),
+    inkWrap: el.querySelector('.pcink'), inkCv: el.querySelector('.pcink canvas'), grip: el.querySelector('.ncresize'),
+    pics: new Map(), pos: { ...pos }, size: null, ntRef: it.nt,
+  };
+  pinCards.set(id, pc);
+  pinLayer.appendChild(el);
+  let palm = false;
+  el.addEventListener('pointerdown', e => {
+    palm = e.pointerType === 'touch' && performance.now() < penActiveUntil;
+    if (!palm) pinLayer.appendChild(el);   // nach vorn holen
+  }, true);
+  el.addEventListener('click', e => { if (palm && e.target.closest('button,img')) { e.preventDefault(); e.stopPropagation(); } }, true);
+  pc.ta.addEventListener('input', () => fitPinText(pc.ta));
+  pc.ta.addEventListener('blur', () => savePinText(pc));
+  el.querySelector('.pinedit').onclick = () => {
+    savePinText(pc); const cur = noteOf(id); if (!cur) return;
+    openNoteCard(id, null, noteBox(cur), true); setGlance(true);
+  };
+  pc.inkWrap.onclick = () => {
+    savePinText(pc); const cur = noteOf(id); if (!cur) return;
+    openNoteCard(id, null, noteBox(cur), true); setGlance(true);
+  };
+  el.querySelector('.pinbtn').onclick = () => {
+    savePinText(pc); const cur = noteOf(id); removePinCard(id);
+    if (cur) openNoteCard(id, null, noteBox(cur), true);
+  };
+  el.querySelector('.pinclose').onclick = () => { savePinText(pc); removePinCard(id); };
+  pc.imgBox.addEventListener('click', e => {
+    const im = e.target.closest('.ncim'); if (!im) return;
+    el.classList.toggle('big'); renderPinImgs(pc, im.dataset.id); renderPinInk(pc);
+  });
+  pc.imgBox.addEventListener('wheel', e => {
+    const b = e.currentTarget, max = b.scrollWidth - b.clientWidth;
+    if (e.ctrlKey || e.deltaX || max < 1 || el.classList.contains('big')) return;
+    const x = clamp(b.scrollLeft + e.deltaY * (e.deltaMode === 1 ? 40 : 1), 0, max); if (x === b.scrollLeft) return;
+    e.preventDefault(); b.scrollLeft = x;
+  }, { passive: false });
+  // Verschieben über die Kopfzeile
+  let drag = null;
+  pc.head.addEventListener('pointerdown', e => {
+    if (e.target.closest('button') || (e.pointerType === 'touch' && performance.now() < penActiveUntil)) return;
+    e.preventDefault(); e.stopPropagation();
+    const r = el.getBoundingClientRect();
+    drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, l0: r.left, t0: r.top };
+    try { pc.head.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  pc.head.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const top = barBottom() + 8, w = el.offsetWidth, h = el.offsetHeight;
+    pc.pos = {
+      x: clamp(drag.l0 + e.clientX - drag.x0, 8, Math.max(8, innerWidth - w - 8)),
+      y: clamp(drag.t0 + e.clientY - drag.y0, top, Math.max(top, innerHeight - Math.min(h, 80) - 8)),
+    };
+    el.style.left = pc.pos.x + 'px'; el.style.top = pc.pos.y + 'px';
+  });
+  const endDrag = e => { if (drag && e.pointerId === drag.id) drag = null; };
+  pc.head.addEventListener('pointerup', endDrag); pc.head.addEventListener('pointercancel', endDrag);
+  // Größe ändern über die Ecke unten rechts
+  let rs = null;
+  pc.grip.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'touch' && performance.now() < penActiveUntil) return;
+    e.preventDefault(); e.stopPropagation();
+    const r = el.getBoundingClientRect();
+    rs = { id: e.pointerId, x0: e.clientX, y0: e.clientY, w0: r.width, h0: r.height, left: r.left, top: r.top };
+    try { pc.grip.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  pc.grip.addEventListener('pointermove', e => {
+    if (!rs || e.pointerId !== rs.id) return;
+    el.classList.remove('big'); el.classList.add('sized');
+    const w = clamp(rs.w0 + e.clientX - rs.x0, 220, Math.max(220, innerWidth - rs.left - 8));
+    const h = clamp(rs.h0 + e.clientY - rs.y0, 140, Math.max(140, innerHeight - rs.top - 8));
+    pc.size = { w, h };
+    el.style.width = w + 'px'; el.style.maxHeight = h + 'px';
+    renderPinImgs(pc); renderPinInk(pc);
+  });
+  const endRs = e => { if (rs && e.pointerId === rs.id) rs = null; };
+  pc.grip.addEventListener('pointerup', endRs); pc.grip.addEventListener('pointercancel', endRs);
+  refreshPinCard(pc);
+  return pc;
+}
+function removePinCard(id) {
+  const pc = pinCards.get(id); if (!pc) return;
+  pinCards.delete(id);
+  for (const p of pc.pics.values()) if (p.url) URL.revokeObjectURL(p.url);
+  pc.pics.clear(); pc.el.remove();
+}
+function syncPinCards() {
+  for (const [id, pc] of [...pinCards]) {
+    const it = noteOf(id);
+    if (!it) removePinCard(id);
+    else if (it.nt !== pc.ntRef) refreshPinCard(pc);
+  }
+}
+function flushPinCards() { for (const pc of [...pinCards.values()]) savePinText(pc); }
+function clearPinCards() { flushPinCards(); for (const id of [...pinCards.keys()]) removePinCard(id); }
+
 $('#ncGrow').onclick = () => setGlance(!$('#noteCard').classList.contains('glance'));
+$('#ncPin').onclick = () => pinCurrentNote();
+// Kopfzeile der Notizkarte ziehen: verschiebt sie (ohne automatisch anzuheften)
+{
+  let drag = null;
+  const head = $('#ncHead');
+  head.addEventListener('pointerdown', e => {
+    if (!ncCur || e.target.closest('button') || (e.pointerType === 'touch' && performance.now() < penActiveUntil)) return;
+    e.preventDefault(); e.stopPropagation();
+    const m = $('#noteCard'), r = m.getBoundingClientRect();
+    drag = { id: e.pointerId, x0: e.clientX, y0: e.clientY, l0: r.left, t0: r.top, moved: false };
+    try { head.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  head.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.id || !ncCur) return;
+    const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0;
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+    drag.moved = true;
+    const m = $('#noteCard'), top = barBottom() + 8, w = m.offsetWidth, h = m.offsetHeight;
+    ncCur.pos = {
+      x: clamp(drag.l0 + dx, 8, Math.max(8, innerWidth - w - 8)),
+      y: clamp(drag.t0 + dy, top, Math.max(top, innerHeight - Math.min(h, 80) - 8)),
+    };
+    m.style.left = ncCur.pos.x + 'px'; m.style.top = ncCur.pos.y + 'px';
+  });
+  const endDrag = e => { if (drag && e.pointerId === drag.id) drag = null; };
+  head.addEventListener('pointerup', endDrag); head.addEventListener('pointercancel', endDrag);
+}
 $('#ncClear').onclick = () => { if (ncCur) { ncCur.nt.ink = []; drawNoteInk(); } };
 // Einfügen in der Notiz: Bilder kommen zu ihren Bildern, Text ins Textfeld (dorthin, wo der Cursor steht)
 $('#ncPaste').onclick = async () => {
@@ -5233,7 +5579,7 @@ $('#ncImgBox').addEventListener('wheel', e => {
 }, { passive: false });
 // Bilder auf die offene Karte gezogen: in die Notiz (nicht auf die Seite)
 $('#noteCard').addEventListener('drop', e => { e.preventDefault(); e.stopPropagation(); if (ncCur) addNoteImages(e.dataTransfer.files); });
-$('#ncDel').onclick = () => { const c = ncCur; if (!c) return; ncCur = null; dropPics(c); if (c.id) commit(dropNote(c.id)); closeMenus(); };
+$('#ncDel').onclick = () => { const c = ncCur; if (!c) return; ncCur = null; dropPics(c); if (c.id) { removePinCard(c.id); commit(dropNote(c.id)); } closeMenus(); };
 $('#sNote').onclick = () => {
   if (!S.sel) return;
   const sel = S.items.filter(it => S.sel.ids.has(it.id)), mark = sel.find(it => it.nt);
@@ -5563,7 +5909,7 @@ async function renderTo(items, box, scale, bg, o = {}) {
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const ctx = c.getContext('2d');
   // Farben hängen am Darkmode: hell gezeichnet wird nur in diesen kurzen, synchronen Abschnitten (dazwischen zeichnet evtl. der Bildschirm)
-  const paint = fn => { lightOnly = !!o.light; try { fn(); } finally { lightOnly = false; } };
+  const paint = fn => { lightOnly = !!o.light; colorItems = items; try { fn(); } finally { lightOnly = false; colorItems = null; } };
   paint(() => {
     const n = o.note && paperSize(o.note) ? o.note : null, X = v => (v - x0) * scale, Y = v => (v - y0) * scale;
     if (!n) { ctx.fillStyle = paperColor(); ctx.fillRect(0, 0, W, H); drawBg(ctx, bg, { tx: -x0 * scale, ty: -y0 * scale, z: scale }, W, H, 1); return; }
@@ -5595,22 +5941,22 @@ async function renderTo(items, box, scale, bg, o = {}) {
       // Export: jedes Bild einzeln in voller Auflösung dekodieren und gleich wieder freigeben
       const bmp = !o.cheap && e.rec ? await decodeBlob(e.rec.blob).catch(() => null) : null;
       const use = bmp || e.low;
-      if (use) { ctx.imageSmoothingQuality = 'high'; ctx.drawImage(use, it.x, it.y, it.w, it.h); }
+      if (use) paint(() => drawImageWithFilter(ctx, use, it));
       if (bmp) bmp.close();
     } else if (o.cheap && it.t === 's' && !it.nt) paint(() => {
       // Vorschaubild: Striche als einfache Linien (schnell), Tapes deckend bzw. aufgedeckt nur als Schimmer
-      ctx.strokeStyle = colorOf(it.c); ctx.lineWidth = it.w; ctx.lineCap = ctx.lineJoin = 'round';
+      ctx.strokeStyle = itemColor(it); ctx.lineWidth = it.w; ctx.lineCap = ctx.lineJoin = 'round';
       if (!it.tp) { const a = strokeAlpha(it); if (a < 1) ctx.globalAlpha = a; if (it.hl && !isDark()) ctx.globalCompositeOperation = 'multiply'; }
       if (it.tp) { ctx.lineCap = 'butt'; if (!covered(it)) ctx.globalAlpha = 0.16; }
       if (it.hl) ctx.lineCap = 'square';
-      if (it.fs) { const al = ctx.globalAlpha; ctx.globalAlpha = al * FILL_A; ctx.fillStyle = colorOf(it.c); ctx.fill(fillGeo(it).P); ctx.globalAlpha = al; }   // Füllung
+      if (it.fs) { const al = ctx.globalAlpha; ctx.globalAlpha = al * FILL_A; ctx.fillStyle = itemColor(it); ctx.fill(fillGeo(it).P); ctx.globalAlpha = al; }   // Füllung
       if (it.ds) ctx.setLineDash(it.ds === 'dot' ? [0.01, Math.max(4.5, it.w * 2.9)] : [Math.max(6, it.w * 3.4), Math.max(4.5, it.w * 2.3)]);   // gestrichelt, gepunktet
       ctx.beginPath(); ctx.moveTo(it.pts[0], it.pts[1]);
       const step = Math.max(3, Math.floor(it.pts.length / 3 / 20) * 3);
       for (let i = step; i < it.pts.length; i += step) ctx.lineTo(it.pts[i], it.pts[i + 1]);
       ctx.lineTo(it.pts[it.pts.length - 3], it.pts[it.pts.length - 2]); ctx.stroke();
       if (validFl(it.fl, it.pts.length / 3)) {   // gefüllte Pfeilspitzen
-        ctx.fillStyle = colorOf(it.c);
+        ctx.fillStyle = itemColor(it);
         for (const [a, b] of it.fl) { ctx.beginPath(); ctx.moveTo(it.pts[a * 3], it.pts[a * 3 + 1]); for (let i = a + 1; i <= b; i++) ctx.lineTo(it.pts[i * 3], it.pts[i * 3 + 1]); ctx.fill(); }
       }
       ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.setLineDash([]);
@@ -6468,7 +6814,7 @@ async function openNote(meta) {
     clearTiles(); pathCache.clear();
     $('#title').value = meta.name; xpTitle();
     if (!$('#home').classList.contains('hidden')) homeScroll = { key: homeKey, top: $('#grid').scrollTop };
-    closeMenus(); $('#home').classList.add('hidden'); $('#editor').classList.remove('hidden');
+    clearPinCards(); closeMenus(); $('#home').classList.add('hidden'); $('#editor').classList.remove('hidden');
     updateUndo(); setTool(S.tool === 'hand' ? 'pen' : S.tool); resize();
     $('#bSheet').classList.toggle('hidden', !paperSize()); $('#sheetNo').classList.toggle('hidden', !paperSize()); fitBar();
     if (!meta.view) fitAll(0);   // neue Seite mit Format: das ganze erste Blatt zeigen
@@ -6485,6 +6831,7 @@ async function flushNote() {
 async function closeNote() {
   stopCoast();
   if (!S.note || navBusy) return;
+  clearPinCards();
   if (ncCur) closeMenus();
   if (txEd) commitText();
   dropOverview();
@@ -6507,7 +6854,7 @@ async function closeNote() {
     st.index('n').openKeyCursor(IDBKeyRange.only(note.id)).onsuccess = ev => { const c = ev.target.result; if (c) { if (!used.has(c.primaryKey)) st.delete(c.primaryKey); c.continue(); } };
   } catch (e) {}
 }
-window.__flush = () => { syncNoteCard(); if (txEd) commitText(); return flushNote().catch(() => {}); };
+window.__flush = () => { flushPinCards(); syncNoteCard(); if (txEd) commitText(); return flushNote().catch(() => {}); };
 $('#bBack').onclick = closeNote;
 $('#title').addEventListener('input', () => { if (S.note) { S.note.name = $('#title').value.trim() || 'Ohne Titel'; markDirty(); } xpTitle(); fitBar(); });
 $('#title').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === 'Escape') e.target.blur(); });
@@ -6626,8 +6973,8 @@ $('#fRestore').onchange = async e => {
   if (books) homeBook = null;   // neue Bücher stehen im Regal
   renderHome();   // ordnet Seiten ohne Buch (ältere Sicherungen) dem Buch „Meine Notizen“ zu
 };
-document.addEventListener('visibilitychange', () => { if (document.hidden && S.note) { syncNoteCard(); flushNote(); } });
-window.addEventListener('pagehide', () => { if (S.note) { syncNoteCard(); if (txEd) commitText(); saveNow(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden && S.note) { flushPinCards(); syncNoteCard(); flushNote(); } });
+window.addEventListener('pagehide', () => { if (S.note) { flushPinCards(); syncNoteCard(); if (txEd) commitText(); saveNow(); } });
 
 /* ---------- Start ---------- */
 applyDark(); applyTheme();
