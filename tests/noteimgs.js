@@ -101,8 +101,8 @@ const near = (a, b, e = 0.5) => Math.abs(a - b) <= e;
   s = await strip();
   check('Nochmal antippen: wieder klein (kleine Fassung)', !s.big && near(s.cardW, 320, 1) && s.ims.every(r => r.h === 108 && r.low), { big: s.big, cardW: s.cardW, ims: s.ims });
 
-  // ---------- ✕ am mittleren Bild ----------
-  await p.click('#ncImgBox .ncim:nth-child(2) .ncimdel'); await wait(150);
+  // ---------- Bild entfernen am mittleren Bild (mit Bestätigung) ----------
+  await p.click('#ncImgBox .ncim:nth-child(2) .ncimdel'); await wait(100); await p.click('#dlgOk'); await wait(150);
   s = await strip();
   check('✕: nur dieses Bild weg, Reihenfolge bleibt', JSON.stringify(s.imgs) === JSON.stringify([id1, id3]) && s.ims.length === 2 && s.many && s.ims[1].alt === 'Bild 2 der Notiz', s.imgs);
   // Schließen: Erklärung mit beiden Bildern (neues Format)

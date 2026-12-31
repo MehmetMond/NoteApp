@@ -358,7 +358,8 @@ html.xp #txBar .txc{border-radius:2px;border:1px solid #fff;box-shadow:0 0 0 1px
 #noteCard.big .ncim img,.pinCard.big .ncim img{cursor:zoom-out}
 #noteCard.big #ncImgBox.many .ncim,.pinCard.big .ncimgbox.many .ncim{width:min(var(--tw),calc(var(--th) * var(--r,1)),var(--w,9999px))}
 #noteCard.big #ncImgBox.many .ncim img,.pinCard.big .ncimgbox.many .ncim img{height:auto}
-#ncImgBox .ncimdel{position:absolute;top:4px;right:4px;width:30px;height:30px;padding:0;justify-content:center;border-radius:50%;background:rgba(0,0,0,.5);color:#fff}
+#ncImgBox .ncimdel{position:absolute;bottom:4px;right:4px;width:30px;height:30px;padding:0;justify-content:center;border-radius:50%;background:rgba(0,0,0,.55);color:#fff}
+#ncImgBox .ncimdel:hover{background:var(--danger)}
 #ncImgBox .ncimdel svg.i{width:16px;height:16px}
 #ncText{width:100%;min-height:58px;resize:vertical;font:inherit;font-size:14px;color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:9px;padding:7px 9px;-webkit-user-select:text;user-select:text}
 #ncText:focus{outline:2px solid var(--accent);outline-offset:-1px}
@@ -887,7 +888,7 @@ html.xp #toast::before{content:'i';position:absolute;left:10px;top:50%;width:17p
 <div id="pinLayer"></div>
 <div id="ncDim" class="hidden"></div>
 <div id="noteCard" class="menu hidden" data-title="Notiz" role="dialog" aria-label="Notiz">
-  <div id="ncHead" class="nchead"><span class="ncgrip" title="Ziehen zum Verschieben" aria-hidden="true"><i></i></span><button id="ncPin" class="pinbtn" title="Anheften: als eigenes schwebendes Popup öffnen (auch mehrere gleichzeitig)" aria-label="Notiz anheften"><svg class="i"><use href="#ic-pin"/></svg></button></div>
+  <div id="ncHead" class="nchead"><span class="ncgrip" title="Ziehen zum Verschieben" aria-hidden="true"><i></i></span><button id="ncPin" class="pinbtn" title="Anheften: als eigenes schwebendes Popup öffnen (auch mehrere gleichzeitig)" aria-label="Notiz anheften"><svg class="i"><use href="#ic-pin"/></svg></button><button id="ncClose" title="Notiz schließen" aria-label="Notiz schließen"><svg class="i"><use href="#ic-x"/></svg></button></div>
   <div class="ncbody">
     <div id="ncImgBox" class="hidden" role="list" aria-label="Bilder der Notiz"></div>
     <textarea id="ncText" rows="3" placeholder="Kurze Notiz …" spellcheck="false" aria-label="Text der Notiz"></textarea>
@@ -5999,7 +6000,7 @@ function showNoteImgs(focus) {
     let p = c.pics.get(id); if (!p) c.pics.set(id, p = { rec: null });
     if (!p.el) {
       p.el = document.createElement('div'); p.el.className = 'ncim'; p.el.dataset.id = id; p.el.setAttribute('role', 'listitem');
-      p.el.innerHTML = '<img alt="" draggable="false" title="Antippen: groß / klein"><button class="ncimdel" title="Bild entfernen"><svg class="i"><use href="#ic-x"/></svg></button>';
+      p.el.innerHTML = '<img alt="" draggable="false" title="Antippen: groß / klein"><button class="ncimdel" title="Bild entfernen"><svg class="i"><use href="#ic-trash"/></svg></button>';
     }
     const n = ids.length > 1 ? ' ' + (i + 1) : '';
     p.el.firstChild.alt = 'Bild' + n + ' der Notiz'; p.el.lastChild.setAttribute('aria-label', 'Bild' + n + ' entfernen');
@@ -6543,6 +6544,7 @@ function clearPinCards() { flushPinCards(); for (const id of [...pinCards.keys()
 
 $('#ncGrow').onclick = () => setGlance(!$('#noteCard').classList.contains('glance'));
 $('#ncPin').onclick = () => pinCurrentNote();
+$('#ncClose').onclick = () => closeMenus();
 // Kopfzeile der Notizkarte ziehen: verschiebt sie (ohne automatisch anzuheften)
 {
   let drag = null;
@@ -6581,9 +6583,11 @@ function insertNoteText(text) { const ta = $('#ncText'); ta.setRangeText(text, t
 $('#ncFile').onclick = () => $('#fNoteImg').click();
 $('#fNoteImg').onchange = e => { const fs = [...e.target.files]; e.target.value = ''; addNoteImages(fs); };
 // Bild antippen: groß ansehen (das angetippte in der Mitte, zum Wischen) und wieder klein; ✕: dieses Bild aus der Notiz
-$('#ncImgBox').addEventListener('click', e => {
+$('#ncImgBox').addEventListener('click', async e => {
   const c = ncCur, el = e.target.closest('.ncim'), m = $('#noteCard'); if (!c || !el) return;
   if (e.target.closest('.ncimdel')) {
+    if (!await askYes('Bild aus der Notiz entfernen?')) return;
+    if (ncCur !== c) return;
     c.nt.imgs = c.nt.imgs.filter(x => x !== el.dataset.id);
     if (!c.nt.imgs.length && m.classList.contains('big')) { m.classList.remove('big'); drawNoteInk(); }   // kein Bild mehr: wieder klein
     showNoteImgs(); return;

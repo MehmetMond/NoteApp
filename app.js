@@ -4979,7 +4979,7 @@ function showNoteImgs(focus) {
     let p = c.pics.get(id); if (!p) c.pics.set(id, p = { rec: null });
     if (!p.el) {
       p.el = document.createElement('div'); p.el.className = 'ncim'; p.el.dataset.id = id; p.el.setAttribute('role', 'listitem');
-      p.el.innerHTML = '<img alt="" draggable="false" title="Antippen: groß / klein"><button class="ncimdel" title="Bild entfernen"><svg class="i"><use href="#ic-x"/></svg></button>';
+      p.el.innerHTML = '<img alt="" draggable="false" title="Antippen: groß / klein"><button class="ncimdel" title="Bild entfernen"><svg class="i"><use href="#ic-trash"/></svg></button>';
     }
     const n = ids.length > 1 ? ' ' + (i + 1) : '';
     p.el.firstChild.alt = 'Bild' + n + ' der Notiz'; p.el.lastChild.setAttribute('aria-label', 'Bild' + n + ' entfernen');
@@ -5523,6 +5523,7 @@ function clearPinCards() { flushPinCards(); for (const id of [...pinCards.keys()
 
 $('#ncGrow').onclick = () => setGlance(!$('#noteCard').classList.contains('glance'));
 $('#ncPin').onclick = () => pinCurrentNote();
+$('#ncClose').onclick = () => closeMenus();
 // Kopfzeile der Notizkarte ziehen: verschiebt sie (ohne automatisch anzuheften)
 {
   let drag = null;
@@ -5561,9 +5562,11 @@ function insertNoteText(text) { const ta = $('#ncText'); ta.setRangeText(text, t
 $('#ncFile').onclick = () => $('#fNoteImg').click();
 $('#fNoteImg').onchange = e => { const fs = [...e.target.files]; e.target.value = ''; addNoteImages(fs); };
 // Bild antippen: groß ansehen (das angetippte in der Mitte, zum Wischen) und wieder klein; ✕: dieses Bild aus der Notiz
-$('#ncImgBox').addEventListener('click', e => {
+$('#ncImgBox').addEventListener('click', async e => {
   const c = ncCur, el = e.target.closest('.ncim'), m = $('#noteCard'); if (!c || !el) return;
   if (e.target.closest('.ncimdel')) {
+    if (!await askYes('Bild aus der Notiz entfernen?')) return;
+    if (ncCur !== c) return;
     c.nt.imgs = c.nt.imgs.filter(x => x !== el.dataset.id);
     if (!c.nt.imgs.length && m.classList.contains('big')) { m.classList.remove('big'); drawNoteInk(); }   // kein Bild mehr: wieder klein
     showNoteImgs(); return;
