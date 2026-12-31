@@ -1,4 +1,10 @@
-# Notizen für das Surface Pro 11 (Version 1.6.7)
+# Notizen für das Surface Pro 11 (Version 1.6.8)
+
+## Neu in 1.6.8: PDF-Darkmode, mehrere schwebende Notiz-Popups, sauberer Farbpunkt-Abstand
+- **PDF-Darkmode (wie bei Excalidraw):** Im Darkmode werden PDF-Seiten automatisch abgedunkelt, während normale Bilder und Fotos farbig bleiben. Über **`⋯` → „PDFs im Darkmode: an / aus“** lässt sich das global umschalten; mit dem **Lasso** ausgewählte PDF-Seiten bekommen in der Leiste darüber einen eigenen Knopf **„Darkmode: an / aus“** zum einzelnen Umschalten (mit Rückgängig und Sicherung). Beim PDF-Export bleiben PDFs zum Drucken immer hell.
+- **Automatischer Kontrast auf PDFs:** Schwarze bzw. sehr dunkle Schrift auf dunklen PDFs wird im Darkmode automatisch weiß gezeichnet; Standard-Stiftfarbe auf hell geschalteten PDFs im Darkmode automatisch schwarz. Farbige Striche und Schrift neben der PDF bleiben unverändert.
+- **Mehrere schwebende Notiz-Popups gleichzeitig:** Über das **Pin-Symbol** oben rechts in einer Notizkarte lässt sie sich als eigenes schwebendes Popup anheften – auch mehrere gleichzeitig. Jedes Popup bleibt beim Schreiben, Zoomen und Verschieben offen, lässt sich oben frei verschieben, unten rechts ohne Scrollbalken in der Größe ändern und per Tipp nach vorn holen. Beim Bild-Zoom merkt es sich seine eigene Größe und Position; der Vergrößern-Knopf öffnet die vollständige Bearbeitung mit Schreibfläche. Normale Notizkarten lassen sich oben verschieben, ohne sich automatisch anzuheften.
+- **Feinschliff:** Die Farbpunkte in der Werkzeugleiste und im Notiz-Menü überlappen sich nicht mehr; im Darkmode bleiben auch System-Scrollbalken dunkel.
 
 ## Neu in 1.6.7: Deckkraft für Geschriebenes nachträglich ändern, iPadOS-Verbesserungen
 - **Deckkraft einer Auswahl ändern:** Mit dem Lasso etwas Geschriebenes (Stift, Textmarker, Formen, Koordinatensysteme oder Text) auswählen und in der Leiste darüber auf **„Deckkraft“** tippen. Daneben öffnet sich ein kleines Fenster mit Prozentanzeige (bei unterschiedlichen Werten „Gemischt“), Schnellwahl (**10, 25, 50, 75, 100 %**), Schieberegler mit Live-Vorschau auf der Seite und **„Standard“** zum Zurücksetzen. Alle Änderungen bis zum Schließen sind ein Schritt beim Rückgängigmachen.
